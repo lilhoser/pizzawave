@@ -32,8 +32,34 @@
                     </StackPanel>
 
                     <StackPanel Spacing="5">
-                        <TextBlock Text="Whisper Model File Path" FontSize="14" FontWeight="Bold" />
-                        <TextBox x:Name="WhisperModelTextBox" FontSize="14" />
+                        <TextBlock Text="Transcription Model" FontSize="14" FontWeight="Bold" />
+                        <ComboBox x:Name="TranscriptionModelComboBox" Width="320" HorizontalAlignment="Left">
+                            <ComboBoxItem Content="Default (engine default)" />
+                            <ComboBoxItem Content="whisper-tiny (74MB)" />
+                            <ComboBoxItem Content="whisper-base (142MB)" />
+                            <ComboBoxItem Content="whisper-small (466MB)" />
+                            <ComboBoxItem Content="whisper-medium (1.5GB)" />
+                            <ComboBoxItem Content="whisper-large-v3 (2.9GB)" />
+                            <ComboBoxItem Content="vosk-model-small-en-us-0.15 (50MB)" />
+                            <ComboBoxItem Content="vosk-model-en-us-0.22 (1.8GB)" />
+                            <ComboBoxItem Content="vosk-model-en-us-0.22-lgraph (128MB)" />
+                        </ComboBox>
+                        <TextBlock Text="Selecting a model will auto-download it if missing on first start."
+                                   FontSize="11"
+                                   Foreground="Gray"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <StackPanel Spacing="5">
+                        <TextBlock Text="Transcription Engine" FontSize="14" FontWeight="Bold" />
+                        <ComboBox x:Name="TranscriptionEngineComboBox" Width="200" HorizontalAlignment="Left">
+                            <ComboBoxItem Content="Whisper" />
+                            <ComboBoxItem Content="Vosk" />
+                        </ComboBox>
+                        <TextBlock Text="Engine must match the model family (whisper-* or vosk-*)."
+                                   FontSize="11"
+                                   Foreground="Gray"
+                                   TextWrapping="Wrap" />
                     </StackPanel>
 
                     <StackPanel Spacing="5">

@@ -38,14 +38,14 @@
                             <StackPanel Spacing="5">
                                 <TextBlock Text="Alert Name" FontSize="14" FontWeight="Bold" />
                                 <TextBox x:Name="AlertNameTextBox"
-                                         Watermark="Enter alert name"
+                                         PlaceholderText="Enter alert name"
                                          FontSize="14" />
                             </StackPanel>
 
                             <StackPanel Spacing="5">
                                 <TextBlock Text="Email Recipient(s) (Optional)" FontSize="14" FontWeight="Bold" />
                                 <TextBox x:Name="AlertEmailTextBox"
-                                         Watermark="Leave empty for UI-only alerts, or enter email@example.com"
+                                         PlaceholderText="Leave empty for UI-only alerts, or enter email@example.com"
                                          FontSize="14" />
                                 <TextBlock FontSize="11"
                                            Foreground="Gray"
@@ -55,7 +55,7 @@
                             <StackPanel Spacing="5">
                                 <TextBlock Text="Keywords" FontSize="14" FontWeight="Bold" />
                                 <TextBox x:Name="AlertKeywordsTextBox"
-                                         Watermark="comma, separated, keywords"
+                                         PlaceholderText="comma, separated, keywords"
                                          FontSize="14" />
                                 <TextBlock FontSize="11"
                                            Foreground="Gray"

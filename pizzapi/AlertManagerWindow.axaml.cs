@@ -38,6 +38,11 @@ public partial class AlertManagerWindow : Window
     private HashSet<long> _selectedTalkgroupIds;
     private Dictionary<long, CheckBox> _talkgroupCheckboxes;
 
+    public AlertManagerWindow()
+        : this(Settings.LoadFromFile())
+    {
+    }
+
     public AlertManagerWindow(Settings settings)
     {
         _settings = settings;

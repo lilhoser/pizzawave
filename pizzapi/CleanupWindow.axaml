@@ -119,7 +119,7 @@
                                              Width="250"
                                              FontSize="12"
                                              Text="pizzawave-archive-{}.zip"
-                                             Watermark="pizzawave-archive-{date}.zip" />
+                                             PlaceholderText="pizzawave-archive-{date}.zip" />
                                 </StackPanel>
                                 <TextBlock FontSize="10"
                                            Foreground="Gray"
