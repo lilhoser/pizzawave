@@ -1,5 +1,19 @@
 # Agent Instructions
 
+## Task follow-through and NEXT
+
+- Carry out every available, authorized step that advances the user's request,
+  including verification and any required closeout. Continue through routine
+  decisions, recoverable failures, and obvious next actions without waiting for
+  the user to prompt you again. Make reasonable, reversible assumptions when
+  they let you proceed.
+- Pause only when an essential decision, explicit authorization, credential,
+  physical action, or external dependency prevents further progress. Finish
+  independent work first. End the final reply with `NEXT` and state the exact
+  action needed, who must take it, and what result to report when applicable.
+  If the task is complete, end with `NEXT` and say that no action is needed.
+- Preserve existing safety, authorization, and deployment requirements.
+
 ## Questions and chat communication
 
 - Ask all questions in the actual chat conversation.
