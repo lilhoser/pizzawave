@@ -63,9 +63,9 @@ dotnet test C:\projects\pizzawave\pizzad.Tests\pizzad.Tests.csproj --no-restore
 .\scripts\deploy_pizzad_tar.ps1 -HostName sdr1861 -Rid linux-arm64
 ```
 
-- `sdr1861` is a local OpenSSH shortcut using the owner's managed personal key.
-  KeePass/KeeAgent must have loaded that key into the existing local Pageant.
-  See [SSH access](docs/ssh-access.md) for setup and other client choices.
+- `sdr1861` resolves to the radio Pi. The owner's managed personal key must
+  be available in the configured agent. See [SSH access](docs/ssh-access.md)
+  for the attended Windows shortcut and other client choices.
   Do not recreate the retired PizzaWave test key or use a human vault as an
   unattended service credential.
 - The helper hashes deployable inputs and compares them with the live manifest.
@@ -81,6 +81,19 @@ dotnet test C:\projects\pizzawave\pizzad.Tests\pizzad.Tests.csproj --no-restore
   upload, remote-install, or health-check error.
 - Do not restart `trunk-recorder` as part of deploy verification unless the user
   explicitly asks. Verify `pizzad` health with `/api/v1/health`.
+
+## Attended SSH client on Windows
+
+- Use PuTTY Plink and PSCP with the existing Pageant/KeeAgent identity for
+  attended Windows SSH and uploads. OpenSSH may read the host configuration
+  with `-G` to resolve aliases. A failed OpenSSH login does not establish that
+  the owner key is unavailable.
+- Use `-batch -agent` with a reviewed saved session or explicit user, host and
+  port. Pin an already trusted host key or use a verified PuTTY cache. Never
+  accept an unfamiliar key automatically or bypass host-key checks.
+- Preserve credentials, agent ownership and deployment authorization. Keep
+  non-Windows clients and separately approved unattended identities on their
+  existing arrangements.
 
 ## Repo Map
 

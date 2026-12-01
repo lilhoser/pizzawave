@@ -40,18 +40,24 @@ if (($HostName -match "(^|@)(192\.168\.1\.173|omicrontheta)(:|$)") -and $Rid -an
     throw "Refusing to deploy RID '$Rid' to OT ($HostName). OT is x86_64; use -Rid linux-x64."
 }
 
-function Get-SshArgs {
-    $args = @("-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes")
-    if ($SshKey) {
-        $args += @("-i", $SshKey, "-o", "IdentitiesOnly=yes")
-    }
-    return $args
-}
+. (Join-Path $PSScriptRoot 'pizzawave_ssh_transport.ps1')
 
 function Assert-NativeCommand([string]$Name) {
     if ($LASTEXITCODE -ne 0) {
         throw "$Name failed with exit code $LASTEXITCODE."
     }
+}
+
+function Invoke-DeploySsh([string]$Command, [string]$Stage) {
+    $shellArgs = $transport.ShellArgs
+    & $transport.Shell @shellArgs $transport.Host $Command
+    Assert-NativeCommand $Stage
+}
+
+function Copy-DeployFile([string]$LocalPath, [string]$RemotePath, [string]$Stage) {
+    $copyArgs = $transport.CopyArgs
+    & $transport.Copy @copyArgs $LocalPath "$($transport.CopyHost):$RemotePath"
+    Assert-NativeCommand $Stage
 }
 
 function Invoke-TimedStage([string]$Name, [scriptblock]$Action) {
@@ -150,13 +156,10 @@ function ConvertTo-BashSingleQuoted([string]$Value) {
 
 function Invoke-RemoteDeployScript([string]$ScriptBody) {
     $remoteScriptPath = Join-Path ([System.IO.Path]::GetTempPath()) "pizzad-direct-deploy-$([Guid]::NewGuid().ToString('N')).sh"
-    $sshArgs = Get-SshArgs
     try {
         [System.IO.File]::WriteAllText($remoteScriptPath, $ScriptBody.Replace("`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
-        scp @sshArgs $remoteScriptPath "${HostName}:/tmp/pizzad-direct-deploy.sh"
-        Assert-NativeCommand "scp deployment script"
-        ssh @sshArgs $HostName "bash /tmp/pizzad-direct-deploy.sh"
-        Assert-NativeCommand "remote deployment script"
+        Copy-DeployFile $remoteScriptPath '/tmp/pizzad-direct-deploy.sh' 'deployment script upload'
+        Invoke-DeploySsh 'bash /tmp/pizzad-direct-deploy.sh' 'remote deployment script'
     }
     finally {
         if (Test-Path $remoteScriptPath) {
@@ -233,11 +236,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $webOutputDir "index.html"))) {
 }
 $webOutputHash = Get-TreeHash $webOutputDir
 
-$sshArgs = Get-SshArgs
+$transport = Get-PizzaWaveSshTransport $HostName $SshKey
 
 if (-not $Rid) {
-    $remoteMachine = (ssh @sshArgs $HostName "uname -m").Trim()
-    Assert-NativeCommand "remote architecture detection"
+    $remoteMachine = (Invoke-DeploySsh 'uname -m' 'remote architecture detection').Trim()
     $Rid = switch -Regex ($remoteMachine) {
         "^(aarch64|arm64)$" { "linux-arm64"; break }
         "^(x86_64|amd64)$" { "linux-x64"; break }
@@ -256,8 +258,7 @@ if (($HostName -match "(^|@)(192\.168\.1\.173|omicrontheta)(:|$)") -and $Rid -ne
 $backendTreeHash = Get-TreeHash (Join-Path $root "pizzad") @("web", "wwwroot", "node_modules", "bin", "obj")
 $lmStudioSetupSourceHash = (Get-FileHash -LiteralPath (Join-Path $root "scripts\setup-lmstudio.sh") -Algorithm SHA256).Hash.ToLowerInvariant()
 $backendSourceHash = Get-StringHash "$backendTreeHash`nsetup-lmstudio.sh`t$lmStudioSetupSourceHash`n"
-$remoteManifestText = ssh @sshArgs $HostName "sudo cat /opt/pizzawave/pizzad/.pizzawave-deploy.json 2>/dev/null || true"
-Assert-NativeCommand "remote deployment-state read"
+$remoteManifestText = Invoke-DeploySsh 'sudo cat /opt/pizzawave/pizzad/.pizzawave-deploy.json 2>/dev/null || true' 'remote deployment-state read'
 $remoteManifest = $null
 if (-not [string]::IsNullOrWhiteSpace($remoteManifestText)) {
     try { $remoteManifest = $remoteManifestText | ConvertFrom-Json } catch { $remoteManifest = $null }
@@ -267,8 +268,7 @@ $effectiveWebOnly = [bool]$WebOnly
 if (-not $WebOnly -and -not $BackendOnly -and $remoteManifest -and $remoteManifest.rid -eq $Rid -and $remoteManifest.backendHash -eq $backendSourceHash) {
     if (-not $ForceDeploy -and $remoteManifest.webHash -eq $webOutputHash) {
         Invoke-TimedStage "health check" {
-            ssh @sshArgs $HostName "systemctl is-active pizzad >/dev/null && curl -fsS http://127.0.0.1:8080/api/v1/health >/dev/null"
-            Assert-NativeCommand "remote health check"
+            Invoke-DeploySsh 'systemctl is-active pizzad >/dev/null && curl -fsS http://127.0.0.1:8080/api/v1/health >/dev/null' 'remote health check'
         }
         $overallTimer.Stop()
         Write-Host ("No deployable changes; live artifact already matches. Total {0:n1}s." -f $overallTimer.Elapsed.TotalSeconds)
@@ -296,8 +296,7 @@ if ($effectiveWebOnly) {
         Assert-NativeCommand "web archive creation"
     }
     Invoke-TimedStage "web upload" {
-        scp @sshArgs $webTarPath "${HostName}:$RemoteTar"
-        Assert-NativeCommand "web archive upload"
+        Copy-DeployFile $webTarPath $RemoteTar 'web archive upload'
     }
 
     $webArchiveSha256 = (Get-FileHash -LiteralPath $webTarPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -433,8 +432,7 @@ if ($PackageOnly) {
 }
 
 Invoke-TimedStage "backend upload" {
-    scp @sshArgs $tarPath "${HostName}:$RemoteTar"
-    Assert-NativeCommand "backend archive upload"
+    Copy-DeployFile $tarPath $RemoteTar 'backend archive upload'
 }
 
 $archiveSha256 = (Get-FileHash -LiteralPath $tarPath -Algorithm SHA256).Hash.ToLowerInvariant()
