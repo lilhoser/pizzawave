@@ -171,7 +171,8 @@ public sealed class CallstreamPayload
     {
         var unverifiedStart = schemaVersion >= 4 && channelAssignmentStart == "unknown";
         var exact = mappingStatus is "exact_live" or "exact_reconstructed";
-        if (transmissions.Count == 0 && (!unverifiedStart || mappingStatus != "unavailable"))
+        var parentAudioOnly = schemaVersion >= 4 && transmissions.Count == 0 && mappingStatus == "unavailable";
+        if (transmissions.Count == 0 && !parentAudioOnly)
             throw new InvalidDataException("Callstream metadata contains no transmissions.");
 
         if (unverifiedStart)
@@ -188,7 +189,7 @@ public sealed class CallstreamPayload
                 throw new InvalidDataException("Callstream channel-assignment start fields disagree.");
             if (channelAssignmentStart == "grant" && possiblyIncompleteStartTimeMs.HasValue)
                 throw new InvalidDataException("A grant-started call cannot declare a possibly incomplete transmission.");
-            if (channelAssignmentStart == "update" && !possiblyIncompleteStartTimeMs.HasValue)
+            if (channelAssignmentStart == "update" && !possiblyIncompleteStartTimeMs.HasValue && !parentAudioOnly)
                 throw new InvalidDataException("An update-started call must identify its possibly incomplete original transmission.");
             for (var index = 0; index < transmissions.Count; index++)
             {
