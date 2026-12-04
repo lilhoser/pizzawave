@@ -147,6 +147,42 @@ public sealed class CallstreamPayloadTests
         Assert.Equal(9000, payload.Metadata.PossiblyIncompleteTransmissionStartTimeMs);
     }
 
+    [Theory]
+    [InlineData(4, false, true)]
+    [InlineData(4, true, false)]
+    [InlineData(3, false, false)]
+    public async Task ReadAsync_RequiresExplicitUncertaintyForUnmappedAudio(
+        int schemaVersion, bool beginsAssignment, bool accepted)
+    {
+        using var stream = BuildPayload($$"""
+            {
+              "SchemaVersion":{{schemaVersion}},"SystemNumber":1,"StartTime":10,"StopTime":15,
+              "SystemShortName":"etv-raymond-hinds","CallId":99,"Talkgroup":123,"SampleRate":8000,
+              "ChannelAssignmentStart":"unknown","BeginsChannelAssignment":{{(beginsAssignment ? "true" : "false")}},
+              "PossiblyIncompleteTransmissionStartTimeMs":null,
+              "AudioMappingStatus":"unavailable","Transmissions":[]
+            }
+            """, [1, 0, 2, 0]);
+
+        if (!accepted)
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                CallstreamPayload.ReadAsync(stream, 8000, CancellationToken.None));
+            return;
+        }
+
+        var payload = await CallstreamPayload.ReadAsync(stream, 8000, CancellationToken.None);
+        Assert.Empty(payload.Metadata.Transmissions);
+        Assert.Equal("unknown", payload.Metadata.ChannelAssignmentStart);
+        Assert.Equal(new byte[] { 1, 0, 2, 0 }, payload.PcmS16Le);
+
+        var decision = CaptureAdmissionPolicy.Decide(payload.Metadata, null);
+        Assert.Equal("unverified_assignment_start", decision.Disposition);
+        Assert.True(decision.PersistAudio);
+        Assert.True(decision.Transcribe);
+        Assert.False(decision.CanSeedIncident);
+    }
+
     [Fact]
     public async Task ReadAsync_RejectsIncompleteVersion2AudioCoverage()
     {
