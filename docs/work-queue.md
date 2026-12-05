@@ -300,6 +300,28 @@ active.
    Keep this work separate from the closed RF investigation record.
 3. Package 7: isolated Offline and Archive Calls workspaces.
 
+## Category page fix deployed December 5, 2026
+
+The web-only release from `main` at `cb1d2d3` resets category filters when
+changing pages. Both hosts served web tree hash
+`b600707d8ef86c34aeb6b3219536ffe95f373961d9ed5f6a90735772e4b481b2`
+and JavaScript SHA-256
+`7adece7478ce37d7b715c72070faff1425faf0f4a0bd9c2f7433aacb1208aba0`.
+
+- OT (`omicrontheta`), 10:47:52 EST. Backend hash
+  `b90ec8dbdac7171094b710f8cb25303ed031d5e331d3e2ecc089fb6a18c50260`.
+  Police, Fire, EMS, Traffic, and Other showed calls. Utilities showed its
+  empty state, and the activity API confirmed zero calls in seven days.
+- SDR1861 (`sdr1861`), 10:48:18 EST. Backend hash
+  `32ec53c88cadbf1714e092b61cfdedd649ade5eb5ca76b610ccbaf2d7d43bce7`.
+  All six category pages showed calls, including five Utilities calls in 24 hours.
+
+On both hosts, a selected Police talkgroup and transcript filter cleared when
+switching categories. All six activity endpoints and `/api/v1/health` returned
+HTTP 200. The `pizzad` and `trunk-recorder` start times remained the same. OT's
+Radio summary endpoint returned HTTP 200 with a current report. The production
+web build and all 851 backend tests passed before deployment.
+
 ## Archived work
 
 - Retired incident research is preserved by
