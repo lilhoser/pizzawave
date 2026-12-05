@@ -976,6 +976,7 @@ function autoplayKind(reason: string): AutoplayContext["kind"] {
         {setupStatus?.completed && categories.includes(page as any) && <div className="refresh-page-shell">
           <RefreshNotice state={categoryResource.state} hasData={Boolean(category)} onRetry={categoryResource.refresh} />
           <CategoryView
+          key={page}
           data={category}
           rangeHours={rangeHours}
           searchQuery={currentSearch}
