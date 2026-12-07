@@ -36,10 +36,6 @@ if ($WebOnly -and $BackendOnly) {
     throw "-WebOnly and -BackendOnly are mutually exclusive."
 }
 
-if (($HostName -match "(^|@)(192\.0\.2\.173|recorder-host)(:|$)") -and $Rid -and $Rid -ne "linux-x64") {
-    throw "Refusing to deploy RID '$Rid' to Primary ($HostName). Primary is x86_64; use -Rid linux-x64."
-}
-
 . (Join-Path $PSScriptRoot 'pizzawave_ssh_transport.ps1')
 
 function Assert-NativeCommand([string]$Name) {
@@ -251,10 +247,6 @@ if (-not $Rid) {
 $publishDir = Join-Path $artifactsDir "pizzad-direct-$Rid"
 $tarPath = Join-Path $artifactsDir "pizzad-direct-$Rid.tar"
 
-if (($HostName -match "(^|@)(192\.0\.2\.173|recorder-host)(:|$)") -and $Rid -ne "linux-x64") {
-    throw "Refusing to deploy RID '$Rid' to Primary ($HostName). Primary is x86_64; use -Rid linux-x64."
-}
-
 $backendTreeHash = Get-TreeHash (Join-Path $root "pizzad") @("web", "wwwroot", "node_modules", "bin", "obj")
 $lmStudioSetupSourceHash = (Get-FileHash -LiteralPath (Join-Path $root "scripts\setup-lmstudio.sh") -Algorithm SHA256).Hash.ToLowerInvariant()
 $backendSourceHash = Get-StringHash "$backendTreeHash`nsetup-lmstudio.sh`t$lmStudioSetupSourceHash`n"
@@ -447,8 +439,18 @@ REMOTE_TAR=$(ConvertTo-BashSingleQuoted $RemoteTar)
 EXPECTED_SHA256=$(ConvertTo-BashSingleQuoted $archiveSha256)
 RESTART_PIZZAD=$(ConvertTo-BashSingleQuoted $restartPizzad)
 EXPECTED_CURRENT_ASSEMBLY=$(ConvertTo-BashSingleQuoted $ExpectedBackendAssemblySha256)
+EXPECTED_RID=$(ConvertTo-BashSingleQuoted $Rid)
 HEALTH_TIMEOUT_SECONDS=$(ConvertTo-BashSingleQuoted ([string]$HealthTimeoutSeconds))
 set -e
+case `$(uname -m) in
+  x86_64|amd64) host_rid=linux-x64 ;;
+  aarch64|arm64) host_rid=linux-arm64 ;;
+  *) printf 'Unsupported target architecture.\n' >&2; exit 1 ;;
+esac
+if [ "`$host_rid" != "`$EXPECTED_RID" ]; then
+  printf 'Package RID %s does not match target RID %s.\n' "`$EXPECTED_RID" "`$host_rid" >&2
+  exit 1
+fi
 printf '%s  %s\n' "`$EXPECTED_SHA256" "`$REMOTE_TAR" | sha256sum -c -
 if [ -n "`$EXPECTED_CURRENT_ASSEMBLY" ]; then
   printf '%s  /opt/pizzawave/pizzad/pizzad.dll\n' "`$EXPECTED_CURRENT_ASSEMBLY" | sha256sum -c -

@@ -34,8 +34,7 @@ public sealed record RadioHealthSummary(int SchemaVersion, string AorId, string 
     public RadioPipelineEvidence? Pipeline { get; init; }
     public int OpenFindingCount { get; init; }
     public IReadOnlyList<RadioOpenFinding> OpenFindings { get; init; } = [];
-    public const string Topic = "pizzawave/health/v1/aor/radio/summary";
-    public const string AvailabilityTopic = "pizzawave/health/v1/aor/radio/availability";
+    public const string DefaultTopicPrefix = "pizzawave/health/v1/aor/radio";
     public const int MaxPayloadBytes = 4096;
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -55,7 +54,18 @@ public sealed record RadioHealthSummary(int SchemaVersion, string AorId, string 
 public sealed class RadioHealthAssessment
 {
     private readonly Dictionary<string, DateTime> _firstObserved = new(StringComparer.Ordinal);
-    public const string RecommendationsUrl = "http://192.0.2.173:8080/?page=system&tab=recommendations";
+    public static string RecommendationsUrl
+    {
+        get
+        {
+            const string path = "/?page=system&tab=recommendations";
+            var configuredOrigin = Environment.GetEnvironmentVariable("PIZZAD_PUBLIC_ORIGIN");
+            return Uri.TryCreate(configuredOrigin, UriKind.Absolute, out var origin) &&
+                   (origin.Scheme is "http" or "https") && origin.UserInfo.Length == 0
+                ? origin.GetLeftPart(UriPartial.Authority) + path
+                : path;
+        }
+    }
 
     public RadioHealthSummary Assess(SystemRecommendationsDto source, DateTime now, HealthDto? health = null,
         RadioAiCompletionEvidence? ai = null)

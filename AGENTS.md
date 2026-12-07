@@ -118,12 +118,18 @@ dotnet test C:\projects\pizzawave\pizzad.Tests\pizzad.Tests.csproj --no-restore
 - `scripts/`: deployment, setup, diagnostics, and replay helpers.
 - `docs/`: operator docs, status docs, architecture notes, and field notes.
 
+## Public repository
+
+- Keep deployment hostnames, addresses, credentials, live diagnostics, and
+  recovery records in private deployment storage. Use synthetic examples in
+  public docs, fixtures, and generated assets.
+
 ## Setup And RF Diagnostics
 
 - Treat [docs/rf-path-survey-mode.md](docs/rf-path-survey-mode.md) as the
   canonical Setup RF validation workflow reference.
-- For field antenna comparisons, use the relevant log under `docs/field-tests/`
-  as the run book and evidence record.
+- For field antenna comparisons, use the deployment's private field runbook
+  and evidence record.
 - Prefer PizzaWave API endpoints for Setup, TR health, and RF analysis.
   Do not use old user-local Codex RF diagnostic skills or standalone scripts as
   the primary workflow.

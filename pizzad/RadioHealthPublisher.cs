@@ -15,13 +15,17 @@ public sealed class RadioHealthPublisherOptions
     public int BrokerPort { get; set; } = 8883;
     public string Username { get; set; } = "";
     public string PasswordFile { get; set; } = "";
+    public string TopicPrefix { get; set; } = RadioHealthSummary.DefaultTopicPrefix;
+    public string ClientId { get; set; } = "pizzawave-radio";
 
     public void Validate()
     {
         if (!Enabled) return;
         if (string.IsNullOrWhiteSpace(BrokerHost) || BrokerHost.Contains('/')
             || BrokerPort is < 1 or > 65535 || string.IsNullOrWhiteSpace(Username)
-            || !Path.IsPathFullyQualified(PasswordFile))
+            || !Path.IsPathFullyQualified(PasswordFile) || string.IsNullOrWhiteSpace(ClientId)
+            || string.IsNullOrWhiteSpace(TopicPrefix) || TopicPrefix.Contains('#') || TopicPrefix.Contains('+')
+            || TopicPrefix.EndsWith('/'))
             throw new InvalidOperationException("Invalid Radio publisher configuration.");
     }
 }
@@ -103,7 +107,7 @@ public sealed class RadioHealthPublisher(RadioHealthSummaryService summaries,
                     var password = (await File.ReadAllTextAsync(options.PasswordFile, deadline.Token)).Trim();
                     if (password.Length < 24) throw new InvalidOperationException("Invalid publisher credential.");
                     var connection = new MqttClientOptionsBuilder()
-                        .WithClientId("pizzawave-radio-aor-ot")
+                        .WithClientId(options.ClientId)
                         .WithProtocolVersion(MqttProtocolVersion.V500)
                         .WithTcpServer(options.BrokerHost, options.BrokerPort)
                         .WithCredentials(options.Username, password)
@@ -121,7 +125,7 @@ public sealed class RadioHealthPublisher(RadioHealthSummaryService summaries,
                         }))
                         .WithCleanSession()
                         .WithKeepAlivePeriod(TimeSpan.FromSeconds(60))
-                        .WithWillTopic(RadioHealthSummary.AvailabilityTopic)
+                        .WithWillTopic(options.TopicPrefix + "/availability")
                         .WithWillPayload("offline")
                         .WithWillRetain()
                         .WithWillQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
@@ -134,8 +138,8 @@ public sealed class RadioHealthPublisher(RadioHealthSummaryService summaries,
                 var now = DateTime.UtcNow;
                 if (schedule.IsDue(summary, now))
                 {
-                    await PublishAsync(RadioHealthSummary.Topic, summary.Serialize(), deadline.Token);
-                    await PublishAsync(RadioHealthSummary.AvailabilityTopic, "online"u8.ToArray(), deadline.Token);
+                    await PublishAsync(options.TopicPrefix + "/summary", summary.Serialize(), deadline.Token);
+                    await PublishAsync(options.TopicPrefix + "/availability", "online"u8.ToArray(), deadline.Token);
                     schedule.Published(summary, now);
                     logger.LogInformation("Radio summary published ({Condition}; {Bytes} bytes)",
                         summary.Condition, summary.Serialize().Length);
