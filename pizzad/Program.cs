@@ -36,6 +36,7 @@ builder.Services.AddSingleton<EngineAlertService>();
 builder.Services.AddSingleton<TalkgroupCatalogService>();
 builder.Services.AddSingleton<TalkgroupResolver>();
 builder.Services.AddSingleton<CallAudioService>();
+builder.Services.AddSingleton<ArchivedCallAudioService>();
 builder.Services.AddSingleton<TransmissionLedgerService>();
 builder.Services.AddSingleton<ConversationSegmentLinkageService>();
 builder.Services.AddSingleton<PoliceCodeService>();
@@ -781,7 +782,7 @@ app.MapGet("/api/v1/calls/{id:long}/transmissions", async (HttpContext context, 
 .WithName("CallTransmissions")
 .WithOpenApi();
 
-app.MapGet("/api/v1/calls/{id:long}/transmissions/{sequence:int}/audio", async (HttpContext context, long id, int sequence, AuthService authService, EngineDatabase database, EngineConfig cfg, TalkgroupCatalogService catalog) =>
+app.MapGet("/api/v1/calls/{id:long}/transmissions/{sequence:int}/audio", async (HttpContext context, long id, int sequence, AuthService authService, EngineDatabase database, CallAudioService audio, ArchivedCallAudioService archive, EngineConfig cfg, TalkgroupCatalogService catalog) =>
 {
     if (!authService.IsReadAllowed(context)) return Results.Unauthorized();
     var call = await database.GetCallAsync(id, context.RequestAborted);
@@ -791,31 +792,26 @@ app.MapGet("/api/v1/calls/{id:long}/transmissions/{sequence:int}/audio", async (
     if (transmission?.StartSample == null || transmission.SampleCount <= 0 || transmission.AudioMappingStatus is not ("exact_live" or "exact_reconstructed"))
         return Results.NotFound();
 
-    var root = Path.GetFullPath(cfg.Storage.AudioRoot);
-    var path = Path.GetFullPath(Path.Combine(root, call.AudioPath));
-    var relative = Path.GetRelativePath(root, path);
-    if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || !File.Exists(path))
-        return Results.NotFound();
-    await using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-    var wav = new MemoryStream();
-    await file.CopyToAsync(wav, context.RequestAborted);
+    await using var local = audio.OpenLocalRecording(call.AudioPath);
+    using var wav = local is not null ? new MemoryStream() : await archive.OpenAsync(call, context.RequestAborted);
+    if (wav is null) return Results.NotFound();
+    if (local is not null)
+        await local.CopyToAsync(wav, context.RequestAborted);
     return CallAudioService.TryCreatePcm16MonoSlice(wav, transmission.StartSample.Value, transmission.SampleCount, out var slice)
-        ? Results.File(slice.ToArray(), "audio/wav")
+        ? Results.File(slice, "audio/wav")
         : Results.NotFound();
 })
 .WithName("CallTransmissionAudio")
 .WithOpenApi();
 
-app.MapGet("/api/v1/calls/{id:long}/audio", async (HttpContext context, long id, AuthService authService, EngineDatabase database, EngineConfig cfg, TalkgroupCatalogService catalog) =>
+app.MapGet("/api/v1/calls/{id:long}/audio", async (HttpContext context, long id, AuthService authService, EngineDatabase database, CallAudioService audio, ArchivedCallAudioService archive, EngineConfig cfg, TalkgroupCatalogService catalog) =>
 {
     if (!authService.IsReadAllowed(context)) return Results.Unauthorized();
     var call = await database.GetCallAsync(id, context.RequestAborted);
     if (call != null && !DownstreamProfilePolicy.Allows(cfg, catalog, call)) return Results.NotFound();
     if (call == null || string.IsNullOrWhiteSpace(call.AudioPath)) return Results.NotFound();
-    var path = Path.GetFullPath(Path.Combine(cfg.Storage.AudioRoot, call.AudioPath));
-    var root = Path.GetFullPath(cfg.Storage.AudioRoot);
-    if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return Results.NotFound();
-    return Results.File(path, "audio/wav", enableRangeProcessing: true);
+    var recording = audio.OpenLocalRecording(call.AudioPath) as Stream ?? await archive.OpenAsync(call, context.RequestAborted);
+    return recording is null ? Results.NotFound() : Results.File(recording, "audio/wav", enableRangeProcessing: true);
 })
 .WithName("CallAudio")
 .WithOpenApi();

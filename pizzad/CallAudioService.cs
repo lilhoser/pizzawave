@@ -17,6 +17,22 @@ public sealed class CallAudioService
     public MemoryStream CreateWavStream(byte[] pcmS16Le, int sampleRate)
         => CreateWavStreamCore(pcmS16Le, sampleRate);
 
+    public FileStream? OpenLocalRecording(string audioPath)
+    {
+        var root = Path.GetFullPath(_config.Storage.AudioRoot);
+        var path = Path.GetFullPath(Path.Combine(root, audioPath));
+        var relative = Path.GetRelativePath(root, path);
+        if (relative is "." or ".." || Path.IsPathRooted(relative) ||
+            relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            return null;
+        try
+        {
+            return File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+    }
+
     private static MemoryStream CreateWavStreamCore(byte[] pcmS16Le, int sampleRate)
     {
         const int headerSize = 44;
