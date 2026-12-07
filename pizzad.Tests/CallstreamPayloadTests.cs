@@ -147,6 +147,45 @@ public sealed class CallstreamPayloadTests
         Assert.Equal(9000, payload.Metadata.PossiblyIncompleteTransmissionStartTimeMs);
     }
 
+    [Theory]
+    [InlineData(4, "grant", true, "complete_assignment_start", true)]
+    [InlineData(4, "update", false, "late_entry_with_retained_evidence", false)]
+    [InlineData(4, "unknown", false, "unverified_assignment_start", false)]
+    [InlineData(4, "unknown", true, null, false)]
+    [InlineData(3, "unknown", false, null, false)]
+    public async Task ReadAsync_UsesAssignmentEvidenceWithoutInventingAudioRanges(
+        int schemaVersion, string start, bool beginsAssignment, string? disposition, bool canSeed)
+    {
+        using var stream = BuildPayload($$"""
+            {
+              "SchemaVersion":{{schemaVersion}},"SystemNumber":1,"StartTime":10,"StopTime":15,
+              "SystemShortName":"test-p25","CallId":99,"Talkgroup":123,"SampleRate":8000,
+              "ChannelAssignmentStart":"{{start}}","BeginsChannelAssignment":{{(beginsAssignment ? "true" : "false")}},
+              "PossiblyIncompleteTransmissionStartTimeMs":null,
+              "AudioMappingStatus":"unavailable","Transmissions":[]
+            }
+            """, [1, 0, 2, 0]);
+
+        if (disposition is null)
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                CallstreamPayload.ReadAsync(stream, 8000, CancellationToken.None));
+            return;
+        }
+
+        var payload = await CallstreamPayload.ReadAsync(stream, 8000, CancellationToken.None);
+        Assert.Empty(payload.Metadata.Transmissions);
+        Assert.Equal(start, payload.Metadata.ChannelAssignmentStart);
+        Assert.Null(payload.Metadata.PossiblyIncompleteTransmissionStartTimeMs);
+        Assert.Equal(new byte[] { 1, 0, 2, 0 }, payload.PcmS16Le);
+
+        var decision = CaptureAdmissionPolicy.Decide(payload.Metadata, null);
+        Assert.Equal(disposition, decision.Disposition);
+        Assert.True(decision.PersistAudio);
+        Assert.True(decision.Transcribe);
+        Assert.Equal(canSeed, decision.CanSeedIncident);
+    }
+
     [Fact]
     public async Task ReadAsync_RejectsIncompleteVersion2AudioCoverage()
     {

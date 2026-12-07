@@ -82,3 +82,33 @@ Before production activation:
    and two update-started calls with later complete transmissions.
 
 Do not publish or rewrite incidents during this shadow window.
+
+## Callstream version 4
+
+Version 4 retains the version 3 rules for a producer that can verify both the
+assignment start and its transmission boundaries. A producer that cannot
+verify the assignment start must use `unknown`, set
+`BeginsChannelAssignment` to false and leave
+`PossiblyIncompleteTransmissionStartTimeMs` null. Any reported transmission
+starts must also be unknown.
+
+A recorder that supplies a parent WAV can use `AudioMappingStatus`
+`unavailable` and an empty `Transmissions` array. Assignment provenance is
+independent of the audio mapping. A verified grant can seed an incident. A
+verified update without a transmission timeline can omit the possibly
+incomplete transmission timestamp. PizzaWave retains and can transcribe that
+audio, but it cannot seed an incident or go through the exact short-fragment
+filter. Unverified WAVs are marked `unverified_assignment_start` and also
+cannot seed incidents.
+
+The Trunk Recorder Pro adapter uses this form. A Pro build with the P25
+assignment patch can report grants and updates. Stock Pro and continuation
+files use the unverified disposition. In a parallel trial, verify the original
+PCM arrived and compare grant, update and unverified counts in the receiving
+PizzaWave database. Use a separate instance to keep duplicate calls out of
+the production incident pipeline.
+
+The TCP listener still updates PizzaWave's live-call freshness for these
+recordings. Pro's RF counters and faults use its own status API rather than
+the legacy Trunk Recorder journal, so a parallel trial should review native
+Pro status alongside PizzaWave call freshness.

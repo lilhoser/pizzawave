@@ -19,8 +19,11 @@ public static class CaptureAdmissionPolicy
 
     public static CaptureAdmissionDecision Decide(CallstreamMetadata metadata, long? strictContinuationCallId)
     {
-        if (metadata.SchemaVersion < 3 || metadata.ChannelAssignmentStart == "unknown")
+        if (metadata.SchemaVersion < 3)
             return new("legacy", true, true, true);
+
+        if (metadata.ChannelAssignmentStart == "unknown")
+            return new("unverified_assignment_start", true, true, false);
 
         if (metadata.BeginsChannelAssignment)
             return new("complete_assignment_start", true, true, true);
