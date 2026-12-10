@@ -40,10 +40,7 @@ public sealed class SystemManagerService
         var recentAudioIngested = await _database.SumAudioSecondsStartedSinceAsync(recentStartUnix, ct);
         var recentAudioTranscribed = await _database.SumAudioSecondsTranscriptionCompletionsSinceAsync(now.AddMinutes(-throughputWindowMinutes), ct);
         var transcriptionPerformance = _pipeline.GetTranscriptionPerformance(TimeSpan.FromMinutes(throughputWindowMinutes));
-        var trUnitName = string.IsNullOrWhiteSpace(_config.TrunkRecorder.LogServiceName)
-            ? "trunk-recorder"
-            : _config.TrunkRecorder.LogServiceName.Trim();
-        var trUnit = trUnitName.EndsWith(".service", StringComparison.OrdinalIgnoreCase) ? trUnitName : $"{trUnitName}.service";
+        var (trUnit, isPro) = await SetupService.ResolveRecorderAsync(_config.TrunkRecorder, ct);
         var qdrantUnitName = string.IsNullOrWhiteSpace(_config.Embeddings.QdrantServiceName)
             ? "qdrant"
             : _config.Embeddings.QdrantServiceName.Trim();
@@ -61,6 +58,8 @@ public sealed class SystemManagerService
                 lmStudio = await SystemdStatusAsync("lmstudio.service", ct),
                 qdrant = await SystemdStatusAsync(qdrantUnit, ct)
             },
+            trunkRecorderName = isPro ? "Trunk Recorder Pro" : "Trunk Recorder",
+            trunkRecorderControlsAvailable = SetupService.AllowsStandardRecorderControls(trUnit, isPro),
             aiCompletion = new
             {
                 enabled = _config.AiInsights.Enabled,

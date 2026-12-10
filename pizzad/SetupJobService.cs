@@ -350,6 +350,7 @@ public sealed class SetupJobService : IHostedService
 
     private async Task RunRestartTrAsync(long jobId, CancellationToken ct)
     {
+        await EnsureStandardRecorderControlsAsync(ct);
         await RunAdminHelperAsync(jobId, "restart-tr", ct);
         await _database.UpdateJobAsync(jobId, "completed", 1, 1, 0, "trunk-recorder restart requested.", false, true, ct);
         await _events.PublishAsync("job_updated", new { jobId, status = "completed" }, ct);
@@ -357,9 +358,18 @@ public sealed class SetupJobService : IHostedService
 
     private async Task RunStopTrAsync(long jobId, CancellationToken ct)
     {
+        await EnsureStandardRecorderControlsAsync(ct);
         await RunAdminHelperAsync(jobId, "stop-tr", ct);
         await _database.UpdateJobAsync(jobId, "completed", 1, 1, 0, "trunk-recorder stop requested.", false, true, ct);
         await _events.PublishAsync("job_updated", new { jobId, status = "completed" }, ct);
+    }
+
+    private async Task EnsureStandardRecorderControlsAsync(CancellationToken ct)
+    {
+        var config = _services.GetRequiredService<EngineConfig>();
+        var (unit, isPro) = await SetupService.ResolveRecorderAsync(config.TrunkRecorder, ct);
+        if (!SetupService.AllowsStandardRecorderControls(unit, isPro))
+            throw new InvalidOperationException("The current recorder service is managed outside PizzaWave.");
     }
 
     private async Task RunRestartQdrantAsync(long jobId, CancellationToken ct)

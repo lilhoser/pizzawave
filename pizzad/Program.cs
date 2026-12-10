@@ -1555,7 +1555,7 @@ app.MapGet("/api/v1/system/queue", async (HttpContext context, AuthService authS
 .WithName("SystemQueue")
 .WithOpenApi();
 
-app.MapPost("/api/v1/system/services/{service}/restart", async (string service, HttpContext context, AuthService authService, SetupJobService jobs, RfSurveyService surveys) =>
+app.MapPost("/api/v1/system/services/{service}/restart", async (string service, HttpContext context, AuthService authService, SetupJobService jobs, RfSurveyService surveys, EngineConfig config) =>
 {
     if (!authService.IsWriteAllowed(context)) return Results.Unauthorized();
     var action = service.Trim().ToLowerInvariant() switch
@@ -1570,7 +1570,12 @@ app.MapPost("/api/v1/system/services/{service}/restart", async (string service, 
     try
     {
         if (action == "restart-tr")
+        {
+            var (unit, isPro) = await SetupService.ResolveRecorderAsync(config.TrunkRecorder, context.RequestAborted);
+            if (!SetupService.AllowsStandardRecorderControls(unit, isPro))
+                return Results.Conflict(new { message = "Restart is unavailable for the current recorder service." });
             await surveys.StopActiveWaterfallsBeforeTrStartAsync(context.RequestAborted);
+        }
         return Results.Ok(await jobs.StartAsync(action, confirmed: true, parameters: null, context.RequestAborted));
     }
     catch (Exception ex)
@@ -1581,7 +1586,7 @@ app.MapPost("/api/v1/system/services/{service}/restart", async (string service, 
 .WithName("SystemServiceRestart")
 .WithOpenApi();
 
-app.MapPost("/api/v1/system/services/{service}/stop", async (string service, HttpContext context, AuthService authService, SetupJobService jobs) =>
+app.MapPost("/api/v1/system/services/{service}/stop", async (string service, HttpContext context, AuthService authService, SetupJobService jobs, EngineConfig config) =>
 {
     if (!authService.IsWriteAllowed(context)) return Results.Unauthorized();
     var action = service.Trim().ToLowerInvariant() switch
@@ -1593,6 +1598,9 @@ app.MapPost("/api/v1/system/services/{service}/stop", async (string service, Htt
         return Results.BadRequest(new { message = "Unsupported service stop target." });
     try
     {
+        var (unit, isPro) = await SetupService.ResolveRecorderAsync(config.TrunkRecorder, context.RequestAborted);
+        if (!SetupService.AllowsStandardRecorderControls(unit, isPro))
+            return Results.Conflict(new { message = "Stop is unavailable for the current recorder service." });
         return Results.Ok(await jobs.StartAsync(action, confirmed: true, parameters: null, context.RequestAborted));
     }
     catch (Exception ex)

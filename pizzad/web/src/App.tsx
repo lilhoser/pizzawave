@@ -994,7 +994,7 @@ function autoplayKind(reason: string): AutoplayContext["kind"] {
         /></div>}
         {setupStatus?.completed && page === "setup" && <div className="refresh-page-shell">
           <RefreshNotice state={setupResource.state} hasData={Boolean(siteSetup)} onRetry={setupResource.refresh} />
-          <SiteSetupView setup={siteSetup} reload={load} targetSection={setupTargetSection} clearTargetSection={() => setSetupTargetSection(null)} onTrOperationChange={value => {
+          <SiteSetupView setup={siteSetup} recorderDetection={setupStatus.detection} reload={load} targetSection={setupTargetSection} clearTargetSection={() => setSetupTargetSection(null)} onTrOperationChange={value => {
           setupWaterfallActiveRef.current = value.toLowerCase().includes("waterfall");
           setSetupTrOperation(value);
           if (!value)
@@ -1072,7 +1072,7 @@ function storedSiteSetupRfStage(): SiteSetupRfStage {
   return siteSetupRfStages.some(stage => stage.id === saved) ? saved as SiteSetupRfStage : "preparation";
 }
 
-function SiteSetupView({ setup, reload, targetSection, clearTargetSection, onTrOperationChange }: { setup: SiteSetup | null; reload: () => Promise<void>; targetSection?: string | null; clearTargetSection?: () => void; onTrOperationChange: (value: string) => void }) {
+function SiteSetupView({ setup, recorderDetection, reload, targetSection, clearTargetSection, onTrOperationChange }: { setup: SiteSetup | null; recorderDetection: SetupStatus["detection"]; reload: () => Promise<void>; targetSection?: string | null; clearTargetSection?: () => void; onTrOperationChange: (value: string) => void }) {
   const [current, setCurrent] = useState<SiteSetup | null>(setup);
   const currentRef = useRef<SiteSetup | null>(setup);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -1150,6 +1150,7 @@ function SiteSetupView({ setup, reload, targetSection, clearTargetSection, onTrO
       <div className="site-setup-head">
         <div>
           <h2>Site Setup</h2>
+          {recorderDetection?.service && <small>{recorderServiceStatus(recorderDetection)}</small>}
         </div>
       </div>
       <SiteSetupChangeStrip setup={current} localPendingChanges={localPendingChanges} />
@@ -10181,7 +10182,9 @@ function ServicesManager({ runtime, snapshot, history, restartBusy, restartMessa
   const embeddings = runtime.queues?.embeddings;
   const aiCompletion = runtime.aiCompletion;
   const aiHealth = aiCompletion?.health;
-  const trIntentionallyStopped = runtime.liveTrActivity?.status === "stopped";
+  const trRunning = runtime.service?.trunkRecorder?.ok === true;
+  const trControlsAvailable = runtime.trunkRecorderControlsAvailable === true;
+  const trIntentionallyStopped = !trRunning && trControlsAvailable && runtime.liveTrActivity?.status === "stopped";
   const aiStatus = !aiCompletion?.enabled ? "Disabled" : aiHealth?.status === "ok" || runtime.service?.lmStudio?.ok ? "Running" : aiHealth?.status === "error" ? "Unavailable" : "No recent activity";
   const vectorStatus = runtime.service?.qdrant?.ok && embeddings?.qdrantOk ? "Running" : embeddings?.enabled ? "Unavailable" : "Disabled";
   const latest = history.at(-1);
@@ -10189,7 +10192,7 @@ function ServicesManager({ runtime, snapshot, history, restartBusy, restartMessa
   const statusClass = (status: string) => status === "Running" ? "status-completed" : status === "Unavailable" ? "status-failed" : "status-paused";
   const serviceRows = [
     { component: "PizzaWave", title: "PizzaWave", status: runtime.service?.pizzad?.ok ? "Running" : "Unavailable", detail: embeddings?.enabled ? `Embeddings: ${embeddings.queueDepth ?? 0} queued, ${(embeddings.failedCalls ?? 0).toLocaleString()} failed` : "Embeddings disabled", action: <button className="danger-button" disabled={restartBusy === "pizzad"} onClick={() => onRestart("pizzad")}>{restartBusy === "pizzad" ? "Restarting..." : "Restart"}</button>, message: restartMessages.pizzad },
-    { component: "Trunk Recorder", title: "Trunk Recorder", status: trIntentionallyStopped ? "Stopped" : runtime.service?.trunkRecorder?.ok ? "Running" : "Unavailable", detail: trIntentionallyStopped ? "Stopped by operator" : "Live capture service", action: <><button className="danger-button" disabled={restartBusy === "trunk-recorder"} onClick={() => onRestart("trunk-recorder")}>{restartBusy === "trunk-recorder" ? "Restarting..." : "Restart"}</button><button className="danger-button secondary" disabled={restartBusy === "trunk-recorder"} onClick={onStopTr}>{restartBusy === "trunk-recorder" ? "Working..." : "Stop"}</button></>, message: restartMessages["trunk-recorder"] },
+    { component: "Trunk Recorder", title: runtime.trunkRecorderName || "Trunk Recorder", status: trRunning ? "Running" : trIntentionallyStopped ? "Stopped" : "Unavailable", detail: trIntentionallyStopped ? "Stopped by operator" : runtime.service?.trunkRecorder?.unit || "Live capture service", action: trControlsAvailable ? <><button className="danger-button" disabled={restartBusy === "trunk-recorder"} onClick={() => onRestart("trunk-recorder")}>{restartBusy === "trunk-recorder" ? "Restarting..." : "Restart"}</button><button className="danger-button secondary" disabled={restartBusy === "trunk-recorder"} onClick={onStopTr}>{restartBusy === "trunk-recorder" ? "Working..." : "Stop"}</button></> : null, message: restartMessages["trunk-recorder"] },
     { component: "Local LM Studio service", title: "LM Studio / AI", status: aiStatus, detail: !aiCompletion?.enabled ? "AI Insights disabled" : `${label(aiCompletion.executionMode || "local")} execution; ${aiHealth?.requests ?? 0} requests over ${aiHealth?.windowMinutes ?? 30}m`, action: null, message: "" },
     { component: "Qdrant", title: "Vector Search", status: vectorStatus, detail: embeddings?.enabled ? `${embeddings.collection || "Collection"}; search ${Number(embeddings.lastSearchMs || 0).toFixed(0)}ms` : "Embedding search disabled", action: <button className="danger-button" disabled={restartBusy === "qdrant"} onClick={() => onRestart("qdrant")}>{restartBusy === "qdrant" ? "Restarting..." : "Restart"}</button>, message: restartMessages.qdrant }
   ];
@@ -12194,10 +12197,9 @@ function SetupWizard({ status, reload, onComplete }: { status: SetupStatus; relo
           </div>
           <div className="setup-detection-card">
             <strong>{status.detection?.found ? "Trunk Recorder is available" : "Trunk Recorder not detected yet"}</strong>
-            <small>Detection checks for the trunk-recorder binary, service, or a reusable configured TR path.</small>
-            <small>{status.detection?.binaryPath ? `Binary: ${status.detection.binaryPath}` : "Binary was not found on PATH."}</small>
+            <small>{recorderServiceStatus(status.detection)}</small>
+            {status.detection?.binaryPath && <small>Binary: {status.detection.binaryPath}</small>}
             <small>{status.detection?.configExists ? `Reusable config: ${status.detection.configPath}` : `Configured path: ${status.detection?.configPath ?? tr.configPath ?? "/etc/trunk-recorder/config.json"}`}</small>
-            <small>{status.detection?.serviceActive ? "TR service is currently running." : "TR service is not active."}</small>
           </div>
           {trInstallMode === "freshTr" && <>
             <div className="setup-note">The source build can install OS packages and service files. It does not create the final monitoring configuration; Site Setup handles that after first-run.</div>
@@ -12254,6 +12256,12 @@ function SetupWizard({ status, reload, onComplete }: { status: SetupStatus; relo
     </div>
     <SetupJobDrawer job={setupJob} logs={setupLogs} running={setupJobRunning} onStopCalibration={stopCalibrationJob} stopping={busy === "tr-calibration-cancel"} open={jobDrawerOpen} setOpen={setJobDrawerOpen} />
   </div>;
+}
+
+function recorderServiceStatus(detection: SetupStatus["detection"]) {
+  if (!detection?.service) return "Recorder service status unavailable.";
+  const name = detection.recorderName || "Trunk Recorder";
+  return `${name} ${detection.serviceActive ? "is running" : "is not active"} (${detection.service}).`;
 }
 
 function SetupSection({ title, description, children }: { title: string; description: string; children: React.ReactNode }) {

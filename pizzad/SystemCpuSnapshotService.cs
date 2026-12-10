@@ -135,10 +135,11 @@ public sealed class SystemCpuSnapshotService
 
     private async Task<IReadOnlyList<SystemProcessResourceDto>> ReadStackProcessesAsync(int processorCount, CancellationToken ct)
     {
+        var (recorderUnit, _) = await SetupService.ResolveRecorderAsync(_config.TrunkRecorder, ct);
         var units = new[]
         {
             (Component: "PizzaWave", Unit: "pizzad.service", FallbackPid: Environment.ProcessId),
-            (Component: "Trunk Recorder", Unit: UnitName(_config.TrunkRecorder.LogServiceName, "trunk-recorder"), FallbackPid: 0),
+            (Component: "Trunk Recorder", Unit: recorderUnit, FallbackPid: 0),
             (Component: "Local LM Studio service", Unit: "lmstudio.service", FallbackPid: 0),
             (Component: "Qdrant", Unit: UnitName(_config.Embeddings.QdrantServiceName, "qdrant"), FallbackPid: 0)
         };

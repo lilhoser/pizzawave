@@ -56,6 +56,11 @@ Setup owns live monitoring intent and site configuration:
 - final TR config draft, apply, and monitoring resume;
 - setup activity/evidence.
 
+The Site Setup header shows the running Trunk Recorder or Trunk Recorder Pro
+service. When both are running, it prefers the recorder unit set by
+`trunkRecorder.logServiceName`. Detection is read-only and does not change the
+unit or configuration used by Setup's apply and RF controls.
+
 Setup is re-entrant. Browsing Setup does not stop live monitoring. Disruptive
 steps such as waterfall, RF sweep, and Apply & Resume stop or coordinate with
 trunk-recorder only when needed.

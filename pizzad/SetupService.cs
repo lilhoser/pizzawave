@@ -86,18 +86,24 @@ public sealed class SetupService
 
     public async Task<object> DetectTrAsync(CancellationToken ct)
     {
-        var service = await RunAsync("systemctl", "is-enabled trunk-recorder.service", ct);
-        var active = await RunAsync("systemctl", "is-active trunk-recorder.service", ct);
-        var which = await RunAsync("bash", "-lc \"command -v trunk-recorder || true\"", ct);
+        var (unit, isPro) = await ResolveRecorderAsync(_config.TrunkRecorder, ct);
+        var service = await RunAsync("systemctl", $"is-enabled -- {unit}", ct);
+        var active = await RunAsync("systemctl", $"is-active -- {unit}", ct);
+        var which = await RunAsync("bash", isPro
+            ? "-lc \"command -v trunk-pro || true\""
+            : "-lc \"command -v trunk-recorder || true\"", ct);
+        var serviceEnabled = service.ExitCode == 0 && service.Stdout.Trim() is "enabled" or "enabled-runtime";
+        var serviceActive = active.ExitCode == 0 && active.Stdout.Trim() == "active";
         var configExists = File.Exists(_config.TrunkRecorder.ConfigPath);
         var talkgroupsExists = File.Exists(_config.TrunkRecorder.TalkgroupsPath);
         return new
         {
-            found = configExists || service.Stdout.Contains("enabled", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(which.Stdout),
+            found = configExists || serviceEnabled || serviceActive || !string.IsNullOrWhiteSpace(which.Stdout),
             binaryPath = which.Stdout.Trim(),
-            service = "trunk-recorder.service",
-            serviceEnabled = service.ExitCode == 0 && service.Stdout.Contains("enabled", StringComparison.OrdinalIgnoreCase),
-            serviceActive = active.ExitCode == 0 && active.Stdout.Contains("active", StringComparison.OrdinalIgnoreCase),
+            service = unit,
+            recorderName = isPro ? "Trunk Recorder Pro" : "Trunk Recorder",
+            serviceEnabled,
+            serviceActive,
             configPath = _config.TrunkRecorder.ConfigPath,
             configExists,
             talkgroupsPath = _config.TrunkRecorder.TalkgroupsPath,
@@ -106,6 +112,48 @@ public sealed class SetupService
             qdrant = await DetectQdrantAsync(ct)
         };
     }
+
+    internal static async Task<(string Unit, bool IsPro)> ResolveRecorderAsync(TrunkRecorderConfig config, CancellationToken ct)
+    {
+        const string standardUnit = "trunk-recorder.service";
+        var configuredUnit = string.IsNullOrWhiteSpace(config.LogServiceName)
+            ? standardUnit
+            : UnitName(config.LogServiceName);
+        if (!IsServiceUnit(configuredUnit))
+            configuredUnit = standardUnit;
+
+        var processes = await RunAsync("ps", "-C trunk-recorder,trunk-pro -o unit=,comm=", ct);
+        var running = FindRunningRecorder(processes.Stdout, configuredUnit);
+        var unit = running?.Unit ?? configuredUnit;
+        var isPro = running?.Process == "trunk-pro";
+        return (unit, isPro);
+    }
+
+    internal static bool AllowsStandardRecorderControls(string unit, bool isPro) =>
+        !isPro && unit == "trunk-recorder.service";
+
+    private static (string Unit, string Process)? FindRunningRecorder(string output, string configuredUnit)
+    {
+        var recorders = new List<(string Unit, string Process)>();
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var columns = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (columns.Length == 2 && IsServiceUnit(columns[0]) && columns[1] is "trunk-recorder" or "trunk-pro")
+                recorders.Add((columns[0], columns[1]));
+        }
+
+        // Prefer the configured recorder when a second one is running for a comparison.
+        return recorders
+            .OrderByDescending(row => row.Unit == configuredUnit)
+            .ThenByDescending(row => row.Unit == "trunk-recorder.service")
+            .ThenBy(row => row.Unit, StringComparer.Ordinal)
+            .Select(row => ((string Unit, string Process)?)row)
+            .FirstOrDefault();
+    }
+
+    private static bool IsServiceUnit(string unit) =>
+        unit.EndsWith(".service", StringComparison.Ordinal) &&
+        unit.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.' or '@' or ':' or '\\');
 
     private async Task<object> DetectLmStudioAsync(CancellationToken ct)
     {
