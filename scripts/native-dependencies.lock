@@ -2,8 +2,12 @@
 # Keep these full commit IDs. setup_trunk_recorder.sh never builds moving branches.
 TRUNK_RECORDER_REPOSITORY="https://github.com/TrunkRecorder/trunk-recorder.git"
 TRUNK_RECORDER_COMMIT="ebe770d018d5590ac43417af7e3b33c25379f4f7"
+# Opt-in Pro fork already includes assignment start and retained transmissions.
+TRUNK_RECORDER_PRO_REPOSITORY="https://github.com/lilhoser/trunk-recorder-pro.git"
+TRUNK_RECORDER_PRO_COMMIT="11e2d6afc9b9f6c868cd7b3613de2d0202f488ef"
+# Both the classic plugin and Pro process adapter come from this revision.
 CALLSTREAM_REPOSITORY="https://github.com/lilhoser/callstream.git"
-CALLSTREAM_COMMIT="6a46546bde7728fb870ebcdc7ed64979b42247ea"
+CALLSTREAM_COMMIT="a2b8a794d5c93b6e06fd41991febf50a74c498cd"
 
 # This temporary compatibility patch is removed when the corresponding upstream
 # Trunk Recorder commit is available and the pin above has advanced to it.

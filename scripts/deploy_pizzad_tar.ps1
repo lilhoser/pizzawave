@@ -37,6 +37,7 @@ if ($WebOnly -and $BackendOnly) {
 }
 
 . (Join-Path $PSScriptRoot 'pizzawave_ssh_transport.ps1')
+. (Join-Path $PSScriptRoot 'pizzawave_deploy_inputs.ps1')
 
 function Assert-NativeCommand([string]$Name) {
     if ($LASTEXITCODE -ne 0) {
@@ -248,8 +249,8 @@ $publishDir = Join-Path $artifactsDir "pizzad-direct-$Rid"
 $tarPath = Join-Path $artifactsDir "pizzad-direct-$Rid.tar"
 
 $backendTreeHash = Get-TreeHash (Join-Path $root "pizzad") @("web", "wwwroot", "node_modules", "bin", "obj")
-$lmStudioSetupSourceHash = (Get-FileHash -LiteralPath (Join-Path $root "scripts\setup-lmstudio.sh") -Algorithm SHA256).Hash.ToLowerInvariant()
-$backendSourceHash = Get-StringHash "$backendTreeHash`nsetup-lmstudio.sh`t$lmStudioSetupSourceHash`n"
+$publishedScripts = Get-PizzaWavePublishedScriptFingerprint (Join-Path $root "pizzad\pizzad.csproj")
+$backendSourceHash = Get-StringHash "$backendTreeHash`n$publishedScripts"
 $remoteManifestText = Invoke-DeploySsh 'sudo cat /opt/pizzawave/pizzad/.pizzawave-deploy.json 2>/dev/null || true' 'remote deployment-state read'
 $remoteManifest = $null
 if (-not [string]::IsNullOrWhiteSpace($remoteManifestText)) {

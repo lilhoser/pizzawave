@@ -9,6 +9,7 @@
 # --clean now wipes /etc/trunk-recorder (including config.json)
 #
 # Usage examples:
+# ./setup_trunk_recorder.sh --stage-pro ~/new-pro-build
 # sudo ./setup_trunk_recorder.sh --config ~/myconfig.json
 # sudo ./setup_trunk_recorder.sh --clean
 # sudo ./setup_trunk_recorder.sh --clean --config ~/fresh.json --build --service
@@ -32,6 +33,59 @@ BINARY="/usr/local/bin/trunk-recorder"
 SCRIPT_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NATIVE_PREPARE_SCRIPT="$SCRIPT_SELF_DIR/prepare_trunk_recorder_source.sh"
 NATIVE_LOCK_FILE="$SCRIPT_SELF_DIR/native-dependencies.lock"
+
+# Pro is a standalone staging operation. Keep dependency installation, service
+# setup and classic binaries entirely out of this path.
+if [[ "${1:-}" == --stage-pro ]]; then
+    if [[ $# -ne 2 || -z "${2:-}" || "$2" == -* ]]; then
+        echo "Usage: $0 --stage-pro NEW_DIRECTORY" >&2
+        exit 2
+    fi
+    parent="$(cd -- "$(dirname -- "$2")" && pwd -P)"
+    destination="$parent/$(basename -- "$2")"
+    if [[ -e "$destination" || -L "$destination" ]]; then
+        echo "Error: Pro staging destination already exists: $destination" >&2
+        exit 1
+    fi
+
+    work="$(mktemp -d "$parent/.stage-pro.XXXXXXXX")"
+    trap 'rm -rf -- "$work"' EXIT
+    prepare=(bash "$NATIVE_PREPARE_SCRIPT" --edition pro --source-root "$work/src")
+    "${prepare[@]}"
+    source_dir="$("${prepare[@]}" --print-source-dir)"
+    adapter="$(dirname "$source_dir")/callstream/pro"
+    (
+        cd "$adapter"
+        test -f test_callstream.py
+        python3 -B -m unittest discover -p 'test_*.py'
+    )
+    (
+        cd "$source_dir"
+        export CARGO_TARGET_DIR="$source_dir/target"
+        (cd web && npm ci && npm run wasm && npm run build)
+        # The fork's npm wasm script invokes Cargo without --locked.
+        git diff --quiet HEAD -- Cargo.lock web/package-lock.json || {
+            echo "Error: Pro build changed locked dependencies." >&2
+            exit 1
+        }
+        cargo test --locked --profile dist -p trunk-core --lib
+        cargo build --locked --profile dist -p trunk-pro
+    )
+
+    stage="$work/stage"
+    install -d -m 0755 "$stage"
+    install -m 0755 "$source_dir/target/dist/trunk-pro" "$adapter/callstream.py" "$stage/"
+    install -m 0644 "$adapter/callstream_archive.py" "$adapter/requirements-archive.txt" \
+        "$source_dir/pizzawave-native-source-provenance.json" "$stage/"
+    (cd "$stage" && sha256sum -- * > SHA256SUMS && sha256sum -c SHA256SUMS)
+    mv -Tn -- "$stage" "$destination"
+    if [[ -e "$stage" ]]; then
+        echo "Error: Pro staging destination appeared during the build: $destination" >&2
+        exit 1
+    fi
+    echo "Pro artifacts staged at $destination. No service or configuration changed."
+    exit 0
+fi
 
 # Detect real user's home (works with sudo)
 if [ -n "${SUDO_USER:-}" ]; then
@@ -195,7 +249,8 @@ Required when using --service or full setup:
   --talkgroups-file PATH      Path to your talkgroups.csv (or equivalent)
 Options:
   --clean                     Wipe service, /var folders, /etc/trunk-recorder (prompts)
-  --build                     Clone/update repos + build + install
+  --build                     Build and install the pinned classic pair
+  --stage-pro NEW_DIRECTORY   Standalone Pro build without sudo or installation
   --service                   Create user, dirs, copy config, create systemd service
   --dry-run                   Setup but DO NOT start/enable service
   --status                    Audit current installation (read-only)

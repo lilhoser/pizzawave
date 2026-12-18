@@ -30,6 +30,7 @@ UI.
 - [Backup and Restore](backup-restore.md): full-state backups and staged restore.
 - [Reset and Site Setup](reset-and-setup.md): clean data, reset site state, or return to first-run before rebuilding Setup.
 - [Building](building.md): local development, self-contained packages, and deploy helpers.
+- [Recorder builds](native-dependency-builds.md) covers classic Setup, optional Pro staging and paired recovery.
 - [Testing](testing.md): BVT and medium feature-test lanes.
 - [Settings Schema](settings-schema.md): current `pizzad.json` sections.
 - [LM Studio AI Routing](lmstudio-ai-routing.md): local embeddings, remote LLMs,

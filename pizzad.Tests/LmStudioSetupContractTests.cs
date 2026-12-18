@@ -16,7 +16,8 @@ public sealed class LmStudioSetupContractTests
         Assert.Contains("RunCommandAsync(jobId, \"sudo\", $\"{script} --skip-model-load\", ct)", service, StringComparison.Ordinal);
         Assert.Contains("..\\scripts\\setup-lmstudio.sh", project, StringComparison.Ordinal);
         Assert.Contains("/opt/pizzawave/pizzad/scripts/setup-lmstudio.sh /usr/lib/pizzawave/scripts/setup-lmstudio.sh", deploy, StringComparison.Ordinal);
-        Assert.Contains("setup-lmstudio.sh`t$lmStudioSetupSourceHash", deploy, StringComparison.Ordinal);
+        Assert.Contains("$publishedScripts = Get-PizzaWavePublishedScriptFingerprint", deploy, StringComparison.Ordinal);
+        Assert.Contains("$backendTreeHash`n$publishedScripts", deploy, StringComparison.Ordinal);
     }
 
     [Fact]

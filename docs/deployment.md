@@ -110,6 +110,11 @@ Its paths are:
 - backend change: publish the requested RID, reuse exact cached artifacts where
   possible, install the backend, restart `pizzad`, and verify health.
 
+The backend hash includes external scripts published by `pizzad.csproj`,
+including the recorder source lock, helper and patches. The first automatic
+deploy from the expanded hash requires a backend update. Publishing these
+files does not build, install or restart either recorder.
+
 The helper records local cache metadata under ignored `artifacts/` paths and a
 small `.pizzawave-deploy.json` manifest beside the live application. Every
 build, archive, upload, remote install, and health check fails closed and emits

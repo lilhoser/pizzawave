@@ -101,9 +101,12 @@ audio, but it cannot seed an incident or go through the exact short-fragment
 filter. Unverified WAVs are marked `unverified_assignment_start` and also
 cannot seed incidents.
 
-The Trunk Recorder Pro adapter uses this form. A Pro build with the P25
-assignment patch can report grants and updates. Stock Pro and continuation
-files use the unverified disposition. In a parallel trial, verify the original
+The Trunk Recorder Pro adapter uses this fallback when it lacks valid
+retained transmission ranges. The [pinned Pro fork](native-dependency-builds.md)
+reports P25 assignment starts and can provide exact saved ranges. The adapter
+requires those ranges to cover the retained WAV in order before reporting
+`exact_reconstructed`. Assignment remains unverified for continuations or
+when the recorder supplies no assignment evidence. In a parallel trial, verify the original
 PCM arrived and compare grant, update and unverified counts in the receiving
 PizzaWave database. Use a separate instance to keep duplicate calls out of
 the production incident pipeline.

@@ -10,7 +10,8 @@ This folder contains operational helpers for PizzaWave deployments.
 | `setup_pizzawave_engine.sh` | Installs `pizzad` from a published build |
 | `pizzawave` | Package-style helper wrapper |
 | `pizzawave_setup_admin.sh` | Root-only admin helper called by `pizzad` setup jobs |
-| `setup_trunk_recorder.sh` | Source-build helper for trunk-recorder and callstream |
+| `prepare_trunk_recorder_source.sh` | Verifies and prepares locked recorder and Callstream sources |
+| `setup_trunk_recorder.sh` | Builds classic by default or [stages Pro separately](../docs/native-dependency-builds.md) |
 | `setup-lmstudio.sh` | Installs LM Studio CLI / LM Link support and conditional local embedding autoload |
 | `setup-faster-whisper.sh` | Installs optional faster-whisper support |
 | `setup-remote-faster-whisper-server.ps1` | Installs the Windows GPU faster-whisper HTTP server |
