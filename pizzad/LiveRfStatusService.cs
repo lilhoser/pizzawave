@@ -6,7 +6,8 @@ namespace pizzad;
 
 public sealed class LiveRfStatusService : BackgroundService
 {
-    private const int DecodeWindowSeconds = 120;
+    private const int DefaultDecodeWindowSeconds = 120;
+    private const int DefaultFreshnessSeconds = 45;
     private const int RetuneWindowSeconds = 300;
     private const int MinimumDecodeSamples = 3;
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(10);
@@ -74,8 +75,10 @@ public sealed class LiveRfStatusService : BackgroundService
         var now = DateTime.UtcNow;
         if (now - _lastBaselineRefreshUtc >= BaselineRefreshInterval)
             await RefreshBaselinesAsync(now, ct);
-        var log = await ReadJournalAsync(now.AddSeconds(-RetuneWindowSeconds), now, ct);
-        var current = BuildSnapshot(now, log, _baselines);
+        var interval = _config.TrunkRecorder.LiveDecodeIntervalSeconds;
+        var lookback = Math.Max(RetuneWindowSeconds, DecodeTiming(interval).Window);
+        var log = await ReadJournalAsync(now.AddSeconds(-lookback), now, ct);
+        var current = BuildSnapshot(now, log, _baselines, interval);
         var stabilized = ApplyRecoveryHysteresis(current, now);
         SetSnapshot(stabilized);
         await _events.PublishAsync("rf_status_updated", new { stabilized.GeneratedAtUtc, stabilized.Tone, siteCount = stabilized.Sites.Count }, ct);
@@ -130,7 +133,18 @@ public sealed class LiveRfStatusService : BackgroundService
             _snapshot = snapshot;
     }
 
-    public static LiveRfStatusDto BuildSnapshot(DateTime nowUtc, string log, IReadOnlyDictionary<string, TrSystemHealthDto>? baselines = null)
+    private static (int Window, int Freshness) DecodeTiming(int intervalSeconds)
+    {
+        // Some recorders emit only periodic summaries. Allow two polls for delivery jitter,
+        // but still require three real samples and fail stale after a missed interval.
+        var interval = Math.Clamp(intervalSeconds, 0, 300);
+        var grace = (int)PollInterval.TotalSeconds * 2;
+        return (Math.Max(DefaultDecodeWindowSeconds, MinimumDecodeSamples * interval + grace),
+            Math.Max(DefaultFreshnessSeconds, interval + grace));
+    }
+
+    public static LiveRfStatusDto BuildSnapshot(DateTime nowUtc, string log, IReadOnlyDictionary<string, TrSystemHealthDto>? baselines = null,
+        int liveDecodeIntervalSeconds = 0)
     {
         nowUtc = nowUtc.Kind == DateTimeKind.Utc ? nowUtc : nowUtc.ToUniversalTime();
         baselines ??= new Dictionary<string, TrSystemHealthDto>(StringComparer.OrdinalIgnoreCase);
@@ -138,12 +152,18 @@ public sealed class LiveRfStatusService : BackgroundService
             .Select(line => new LogEntry(ParseTimestampUtc(line), TrHealthCollector.ExtractDisplaySystemScope(line), line))
             .Where(entry => entry.TimestampUtc.HasValue && !string.IsNullOrWhiteSpace(entry.Scope))
             .ToList();
-        var decodeCutoff = nowUtc.AddSeconds(-DecodeWindowSeconds);
-        var retuneCutoff = nowUtc.AddSeconds(-RetuneWindowSeconds);
+        var timing = DecodeTiming(liveDecodeIntervalSeconds);
+        var decodeCutoff = nowUtc.AddSeconds(-timing.Window);
+        var cutoff = nowUtc.AddSeconds(-Math.Max(timing.Window, RetuneWindowSeconds));
         var recentEntries = entries
-            .Where(entry => entry.TimestampUtc >= retuneCutoff && entry.TimestampUtc <= nowUtc.AddSeconds(5))
+            .Where(entry => entry.TimestampUtc >= cutoff && entry.TimestampUtc <= nowUtc.AddSeconds(5))
             .ToList();
-        var scopes = recentEntries.Select(entry => entry.Scope)
+        // Plugin logs also have bracketed names. Only radio evidence can introduce a site.
+        var scopes = recentEntries.Where(entry =>
+                TrHealthCollector.TryParseLiveControlChannelDecodeRate(entry.Line, out _) ||
+                entry.Line.Contains("Retuning to Control Channel", StringComparison.OrdinalIgnoreCase) ||
+                TrHealthCollector.IsP25RecorderStart(entry.Line) || TrHealthCollector.IsCallConclusion(entry.Line))
+            .Select(entry => entry.Scope)
             .Concat(baselines.Keys)
             .Distinct(StringComparer.OrdinalIgnoreCase);
         var sites = scopes
@@ -151,15 +171,15 @@ public sealed class LiveRfStatusService : BackgroundService
                 nowUtc,
                 scope,
                 recentEntries.Where(entry => string.Equals(entry.Scope, scope, StringComparison.OrdinalIgnoreCase)).ToList(),
-                decodeCutoff,
+                decodeCutoff, timing.Freshness,
                 baselines.GetValueOrDefault(scope)))
             .OrderByDescending(site => ToneRank(site.Tone))
             .ThenBy(site => site.SystemShortName, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        return new LiveRfStatusDto(nowUtc, DecodeWindowSeconds, RetuneWindowSeconds, OverallTone(sites), OverallStatus(sites), sites);
+        return new LiveRfStatusDto(nowUtc, timing.Window, RetuneWindowSeconds, OverallTone(sites), OverallStatus(sites), sites);
     }
 
-    private static LiveRfSiteStatusDto BuildSite(DateTime nowUtc, string scope, IReadOnlyList<LogEntry> entries, DateTime decodeCutoff, TrSystemHealthDto? baseline)
+    private static LiveRfSiteStatusDto BuildSite(DateTime nowUtc, string scope, IReadOnlyList<LogEntry> entries, DateTime decodeCutoff, int freshnessLimit, TrSystemHealthDto? baseline)
     {
         var decode = entries
             .Where(entry => entry.TimestampUtc >= decodeCutoff)
@@ -171,7 +191,9 @@ public sealed class LiveRfStatusService : BackgroundService
         var zeroPercent = samples == 0 ? 0 : decode.Count(row => Math.Abs(row.Rate) < 0.0001) * 100.0 / samples;
         var lastDecodeUtc = decode.MaxBy(row => row.Entry.TimestampUtc)?.Entry.TimestampUtc;
         var freshnessSeconds = lastDecodeUtc.HasValue ? Math.Max(0, (nowUtc - lastDecodeUtc.Value).TotalSeconds) : -1;
-        var retunes = entries.Count(entry => entry.Line.Contains("Retuning to Control Channel", StringComparison.OrdinalIgnoreCase));
+        var retuneCutoff = nowUtc.AddSeconds(-RetuneWindowSeconds);
+        var retunes = entries.Count(entry => entry.TimestampUtc >= retuneCutoff &&
+            entry.Line.Contains("Retuning to Control Channel", StringComparison.OrdinalIgnoreCase));
         var retunesPerHour = retunes * 3600.0 / RetuneWindowSeconds;
         var decodeAssessment = TrHealthTroubleshootService.AssessDecodeRate(samples, averageRate, zeroPercent, baseline?.DecodeAssessment.BaselineValue, MinimumDecodeSamples);
         var zeroAssessment = TrHealthTroubleshootService.AssessZeroDecodeRate(samples, zeroPercent, baseline?.ZeroDecodeAssessment.BaselineValue, MinimumDecodeSamples);
@@ -182,7 +204,7 @@ public sealed class LiveRfStatusService : BackgroundService
 
         string tone;
         string status;
-        if (!lastDecodeUtc.HasValue || freshnessSeconds > 45)
+        if (!lastDecodeUtc.HasValue || freshnessSeconds > freshnessLimit)
         {
             tone = "stale";
             status = "Stale";
@@ -259,7 +281,7 @@ public sealed class LiveRfStatusService : BackgroundService
         return $"{sites.Count} site{(sites.Count == 1 ? string.Empty : "s")} healthy";
     }
 
-    private static LiveRfStatusDto EmptySnapshot(DateTime nowUtc, string status) => new(nowUtc, DecodeWindowSeconds, RetuneWindowSeconds, "unknown", status, []);
+    private static LiveRfStatusDto EmptySnapshot(DateTime nowUtc, string status) => new(nowUtc, DefaultDecodeWindowSeconds, RetuneWindowSeconds, "unknown", status, []);
     private sealed record LogEntry(DateTime? TimestampUtc, string Scope, string Line);
     private sealed record RecoveryState(string Tone, DateTime? RecoveryStartedUtc);
 }

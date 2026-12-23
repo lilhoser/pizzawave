@@ -78,6 +78,41 @@ public sealed class LiveRfStatusServiceTests
         Assert.Equal(1, site.Retunes);
     }
 
+    [Theory]
+    [InlineData(190, 39.6, "ok")]
+    [InlineData(221, 39.6, "stale")]
+    [InlineData(190, 0, "error")]
+    public void PeriodicSummariesRespectTheConfiguredCadenceAndRetuneWindow(int age, double rate, string tone)
+    {
+        var now = new DateTime(2026, 7, 18, 16, 0, 0, DateTimeKind.Utc);
+        var lines = Enumerable.Range(0, 3)
+            .Select(i => DecodeLine(now.AddSeconds(-age - 200 * i), "site-a", rate))
+            .Append(RetuneLine(now.AddSeconds(-400), "site-a"))
+            .Append($"[{LocalTimestamp(now)}] (error) [example-plugin] Connection refused");
+        var result = LiveRfStatusService.BuildSnapshot(now, string.Join('\n', lines), liveDecodeIntervalSeconds: 200);
+
+        var site = Assert.Single(result.Sites);
+        Assert.Equal("site-a", site.SystemShortName);
+        Assert.Equal(tone, site.Tone);
+        Assert.Equal(0, site.Retunes);
+        Assert.Equal(300, result.RetuneWindowSeconds);
+        Assert.Equal(620, result.DecodeWindowSeconds);
+        Assert.Equal(age, site.FreshnessSeconds);
+        if (tone != "stale") Assert.Equal(3, site.DecodeSamples);
+    }
+
+    [Fact]
+    public void SlowerReportingDoesNotRelaxTheMinimumEvidenceRequirement()
+    {
+        var now = new DateTime(2026, 7, 18, 16, 0, 0, DateTimeKind.Utc);
+        var log = DecodeLine(now.AddSeconds(-155), "site-a", 40);
+        var result = LiveRfStatusService.BuildSnapshot(now, log, liveDecodeIntervalSeconds: 200);
+        var site = Assert.Single(result.Sites);
+        Assert.Equal("unknown", site.Tone);
+        Assert.Equal(1, site.DecodeSamples);
+        Assert.Equal("stale", Assert.Single(LiveRfStatusService.BuildSnapshot(now, log).Sites).Tone);
+    }
+
     [Fact]
     public void DisplayScopeRejectsSourceAndNumericScopes()
     {

@@ -3951,10 +3951,10 @@ public sealed class RfSurveyService
         var scopedLog = string.Join('\n', log.Split('\n').Where(line => line.Contains($"[{profile.SystemShortName}]", StringComparison.OrdinalIgnoreCase)));
         var health = TrHealthCollector.BuildSample(profile.SystemShortName, start, end, scopedLog);
         var rows = BuildControlChannelQualityRows(profile, scopedLog).ToList();
-        var callStarts = CountIgnoreCase(scopedLog, "Starting P25 Recorder");
-        var callConclusions = CountIgnoreCase(scopedLog, "Concluding Recorded Call");
+        var callStarts = health.CallsStarted;
+        var callConclusions = health.CallsConcluded;
         var updateNotGrant = CountIgnoreCase(scopedLog, "Call was UPDATE not GRANT");
-        var noTx = CountIgnoreCase(scopedLog, "No Transmissions were recorded!");
+        var noTx = health.NoTxRecorded;
         var retunes = CountIgnoreCase(scopedLog, "Retuning to Control Channel");
         var knownRows = rows.Where(row => row.Known).ToList();
         var focused = selectedCc.HasValue ? rows.FirstOrDefault(row => row.FrequencyHz == selectedCc.Value) : null;
@@ -5981,7 +5981,7 @@ public sealed class RfSurveyService
             end.UtcDateTime,
             scopedLog);
 
-        var recordedFrequencies = CountCallFrequencies(scopedLines, message => message.Contains("Starting P25 Recorder", StringComparison.OrdinalIgnoreCase));
+        var recordedFrequencies = CountCallFrequencies(scopedLines, TrHealthCollector.IsP25RecorderStart);
         var noSourceFrequencies = CountCallFrequencies(scopedLines, message => message.Contains("no source covering", StringComparison.OrdinalIgnoreCase));
         var encryptedFrequencies = CountCallFrequencies(scopedLines, message => message.Contains("Not Recording: ENCRYPTED", StringComparison.OrdinalIgnoreCase));
         var noSampleCallEnds = CallstreamNoSamplesRegex.Matches(log).Count;
@@ -5989,10 +5989,10 @@ public sealed class RfSurveyService
         var avgTuningErrorAbsHz = health.TuningErrSamples == 0 ? 0 : health.TuningErrTotalAbsHz / health.TuningErrSamples;
         var sampleLines = scopedLines
             .Where(line =>
-                line.Contains("Starting P25 Recorder", StringComparison.OrdinalIgnoreCase) ||
+                TrHealthCollector.IsP25RecorderStart(line) ||
                 line.Contains("no source covering", StringComparison.OrdinalIgnoreCase) ||
-                line.Contains("Concluding Recorded Call", StringComparison.OrdinalIgnoreCase) ||
-                line.Contains("No Transmissions were recorded", StringComparison.OrdinalIgnoreCase) ||
+                TrHealthCollector.IsCallConclusion(line) ||
+                TrHealthCollector.IsNoAudioOutcome(line) ||
                 line.Contains("TuningErr", StringComparison.OrdinalIgnoreCase))
             .TakeLast(20)
             .ToList();
@@ -7200,7 +7200,7 @@ public sealed class RfSurveyService
         {
             var message = match.Groups["message"].Value;
             if (!message.Contains("no source covering", StringComparison.OrdinalIgnoreCase) &&
-                !message.Contains("Starting P25 Recorder", StringComparison.OrdinalIgnoreCase))
+                !TrHealthCollector.IsP25RecorderStart(message))
                 continue;
 
             var system = match.Groups["system"].Value.Trim();

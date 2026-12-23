@@ -152,7 +152,8 @@ public sealed class SystemResetService
             TalkgroupsPath = current.TrunkRecorder.TalkgroupsPath,
             TalkgroupCatalogPath = current.TrunkRecorder.TalkgroupCatalogPath,
             LogServiceName = current.TrunkRecorder.LogServiceName,
-            HealthWindowMinutes = current.TrunkRecorder.HealthWindowMinutes
+            HealthWindowMinutes = current.TrunkRecorder.HealthWindowMinutes,
+            LiveDecodeIntervalSeconds = current.TrunkRecorder.LiveDecodeIntervalSeconds
         };
         _config.RfSurvey = request.PreserveRfDiagnostics && request.PreserveRfSurvey ? CloneSection(current.RfSurvey) : new RfSurveyConfig();
         _config.Alerts = request.PreserveAlerts ? CloneSection(current.Alerts) : new AlertConfig();

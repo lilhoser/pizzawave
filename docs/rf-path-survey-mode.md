@@ -103,6 +103,29 @@ use the troubleshooting/RF-analysis endpoints for the fixed window. Do not use
 Setup RF experiment is capped at 900 seconds by design. It is still useful
 inside the interactive workflow for shorter bounded CC checks.
 
+Set `trunkRecorder.logServiceName` to the systemd unit running the production
+recorder. When switching between classic and Pro, update this setting and
+restart `pizzad`. Verify that the service account can read that journal and that
+the next completed five-minute interval contains a row for the intended system.
+The recorder CPU and memory readings use that same unit.
+
+For a recorder that only emits periodic control-channel summaries, set
+`trunkRecorder.liveDecodeIntervalSeconds` to its verified reporting interval
+(up to 300 seconds). Leave it at zero for the normal 120-second live window
+and 45-second freshness limit. For slower reporting the live badge looks back
+three intervals plus 20 seconds and marks a missing report stale after one
+interval plus 20 seconds. Retune counts still cover five minutes. Recheck
+the interval when switching recorders.
+
+For windows up to 30 minutes with the default five-minute collector, RF Analysis
+can read missing intervals directly from the journal without modifying history.
+Check **Health rows** for the number of stored and journal-derived intervals.
+Check the periodic sample count alongside the measured rate. Fewer than ten
+summaries give a preliminary reading. The separate message-rate sample count
+tracks warning lines and can be zero during normal reception. Pro's no-audio
+outcomes count once in both **Concluded calls** and **No transmissions**.
+An encrypted skip does not count as a reception failure.
+
 ## Inputs
 
 Survey inputs are seeded from completed setup:

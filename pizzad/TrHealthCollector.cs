@@ -119,7 +119,10 @@ public sealed class TrHealthCollector : BackgroundService
                 var scopedLines = string.Join('\n', logLines.Where(line => string.Equals(ExtractDisplaySystemScope(line), scope, StringComparison.OrdinalIgnoreCase)));
                 if (scopedLines.Length == 0)
                     continue;
-                await _database.InsertHealthSampleAsync(BuildSample(scope, start, end, scopedLines), ct);
+                var sample = BuildSample(scope, start, end, scopedLines);
+                if (!HasAnyHealthSignal(sample))
+                    continue; // A bracketed plugin diagnostic is not a radio system.
+                await _database.InsertHealthSampleAsync(sample, ct);
                 samplesWritten++;
             }
             await _events.PublishAsync("health_updated", new { windowStartUtc = start, windowEndUtc = end }, ct);
@@ -220,9 +223,10 @@ public sealed class TrHealthCollector : BackgroundService
             UseShellExecute = false
         };
         psi.ArgumentList.Add("-C");
-        psi.ArgumentList.Add("trunk-recorder");
+        psi.ArgumentList.Add("trunk-recorder,trunk-pro");
+        psi.ArgumentList.Add("-ww");
         psi.ArgumentList.Add("-o");
-        psi.ArgumentList.Add("pcpu=,rss=,vsz=,nlwp=");
+        psi.ArgumentList.Add("pcpu=,rss=,vsz=,nlwp=,unit=");
 
         try
         {
@@ -231,11 +235,14 @@ public sealed class TrHealthCollector : BackgroundService
                 return new RuntimeResourceSnapshot();
             var output = await process.StandardOutput.ReadToEndAsync(ct);
             await process.WaitForExitAsync(ct);
-            var line = output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
-            if (string.IsNullOrWhiteSpace(line))
-                return new RuntimeResourceSnapshot();
-            var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (parts.Length < 4)
+            // A second recorder can be active for an RF comparison. Only sample the journal's unit.
+            var unit = _config.TrunkRecorder.LogServiceName;
+            if (!unit.EndsWith(".service", StringComparison.Ordinal))
+                unit += ".service";
+            var parts = output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+                .FirstOrDefault(fields => fields.Length == 5 && fields[4] == unit);
+            if (parts == null)
                 return new RuntimeResourceSnapshot();
             return new RuntimeResourceSnapshot(
                 ParseDouble(parts[0]),
@@ -350,8 +357,10 @@ public sealed class TrHealthCollector : BackgroundService
         log.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .All(line => line.StartsWith("-- No entries --", StringComparison.OrdinalIgnoreCase));
 
-    private static bool HasAnyHealthSignal(TrHealthSampleDto sample) =>
+    internal static bool HasAnyHealthSignal(TrHealthSampleDto sample) =>
         sample.DecodeLines > 0
+        || sample.CcSummaryDecodeLines > 0
+        || sample.LowDecodeWarningLines > 0
         || sample.Retunes > 0
         || sample.CallsStarted > 0
         || sample.CallsConcluded > 0
@@ -383,6 +392,9 @@ public sealed class TrHealthCollector : BackgroundService
 
     public static TrHealthSampleDto BuildSample(string scope, DateTime startUtc, DateTime endUtc, string log)
     {
+        var callsStarted = 0;
+        var callsConcluded = 0;
+        var noTxRecorded = 0;
         var ccSummaryDecodeLines = 0;
         var ccSummaryDecodeZero = 0;
         var ccSummaryDecodeRateTotal = 0.0;
@@ -394,6 +406,15 @@ public sealed class TrHealthCollector : BackgroundService
         var tuningErrMaxAbsHz = 0.0;
         foreach (var line in log.Split('\n'))
         {
+            if (IsP25RecorderStart(line))
+                callsStarted++;
+            // Pro emits a terminal no-audio outcome instead of a separate conclusion.
+            // Classic emits the no-transmissions diagnostic alongside its conclusion.
+            if (IsCallConclusion(line))
+                callsConcluded++;
+            if (IsNoAudioOutcome(line))
+                noTxRecorded++;
+
             if (TryParseCcSummaryDecodeRate(line, out var ccRate))
             {
                 ccSummaryDecodeLines++;
@@ -439,13 +460,10 @@ public sealed class TrHealthCollector : BackgroundService
             LowDecodeWarningZero = lowDecodeWarningZero,
             LowDecodeWarningRateTotal = lowDecodeWarningRateTotal,
             Retunes = Count(log, "Retuning to Control Channel"),
-            CallsStarted = Count(log, "Starting P25 Recorder"),
-            CallsConcluded = Count(log, "Concluding Recorded Call"),
+            CallsStarted = callsStarted,
+            CallsConcluded = callsConcluded,
             UpdateNotGrant = Count(log, "update not grant") + Count(log, "This was an UPDATE"),
-            NoTxRecorded = Count(log, "No Transmissions were recorded")
-                + Count(log, "no transmission")
-                + Count(log, "no tx")
-                + Count(log, "not recording transmission"),
+            NoTxRecorded = noTxRecorded,
             RecorderExhausted = Count(log, "only 0 recorders are available"),
             SampleStops = Count(log, "has stopped receiving samples")
                 + Count(log, "sample stop")
@@ -456,6 +474,23 @@ public sealed class TrHealthCollector : BackgroundService
             TuningErrMaxAbsHz = tuningErrMaxAbsHz
         };
     }
+
+    internal static bool IsP25RecorderStart(string line) =>
+        line.Contains("Starting P25 Recorder", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("Starting P25 Phase 2 Recorder", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsProNoAudioConclusion(string line) =>
+        line.Contains("Call not saved - no audio", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsCallConclusion(string line) =>
+        line.Contains("Concluding Recorded Call", StringComparison.OrdinalIgnoreCase) ||
+        IsProNoAudioConclusion(line);
+
+    internal static bool IsNoAudioOutcome(string line) =>
+        IsProNoAudioConclusion(line) ||
+        line.Contains("no transmission", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("no tx", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("not recording transmission", StringComparison.OrdinalIgnoreCase);
 
     private static IReadOnlyList<string> ExtractSystemScopes(string log) =>
         log.Split('\n')

@@ -261,7 +261,7 @@ public sealed class TrHealthTroubleshootService
 
     public async Task<TrRfAnalysisDto> BuildRfAnalysisAsync(string? system, long start, long end, CancellationToken ct)
     {
-        var allRows = await ListHealthSamplesWithExactBoundariesAsync(start, end, ct);
+        var allRows = await ListHealthSamplesWithExactBoundariesAsync(system, start, end, ct);
         var systems = allRows
             .Where(r => IsDisplaySystemScope(r.Scope))
             .Select(r => r.Scope)
@@ -276,10 +276,14 @@ public sealed class TrHealthTroubleshootService
             .OrderBy(r => r.WindowStartUtc)
             .ToList();
         var aggregate = Aggregate(rows);
-        var metrics = BuildRfMetricRows(aggregate);
+        // Resource samples belong to the recorder/host and are stored only on global rows.
+        var selectedStarts = rows.Select(row => row.WindowStartUtc.ToUniversalTime()).ToHashSet();
+        var resources = Aggregate(allRows.Where(row => IsGlobal(row) &&
+            selectedStarts.Contains(row.WindowStartUtc.ToUniversalTime())).ToList());
+        var metrics = BuildRfMetricRows(aggregate, resources, rows.Count(row => row.Id == 0));
         var durationSeconds = Math.Max(1, end - start);
         var priorStart = start - durationSeconds;
-        var priorRows = (await ListHealthSamplesWithExactBoundariesAsync(priorStart, start, ct))
+        var priorRows = (await ListHealthSamplesWithExactBoundariesAsync(selectedSystem, priorStart, start, ct))
             .Where(r => string.Equals(r.Scope, selectedSystem, StringComparison.OrdinalIgnoreCase))
             .ToList();
         var prior = Aggregate(priorRows);
@@ -288,7 +292,9 @@ public sealed class TrHealthTroubleshootService
         var recommendations = BuildRfRecommendations(aggregate, retuneTargets);
         var hasEnoughPostChangeData = rows.Count >= 24 && (rows.Max(r => r.WindowEndUtc) - rows.Min(r => r.WindowStartUtc)).TotalHours >= 2;
         var summary = rows.Count == 0
-            ? $"No stored TR health rows were found for {selectedSystem} in this window."
+            ? $"No TR health rows were found for {selectedSystem} in this window."
+            : aggregate.CcSummaryDecodeSampleLines == 0
+            ? $"{selectedSystem} has no periodic control-channel summaries in this window. {aggregate.LowDecodeWarningLines:N0} CC message-rate samples, {aggregate.Retunes:N0} retunes."
             : $"{selectedSystem}: CC summary average {aggregate.CcSummaryAvgDecodeRate:F2} msg/sec, CC zero {aggregate.CcSummaryDecodeZeroPercent:F1}%, {aggregate.LowDecodeWarningLines:N0} CC message-rate samples, {aggregate.Retunes:N0} retunes.";
         return new TrRfAnalysisDto(
             selectedSystem,
@@ -507,7 +513,7 @@ public sealed class TrHealthTroubleshootService
         new("CC message-rate samples", agg.LowDecodeWarningLines.ToString("N0", CultureInfo.InvariantCulture), "Count of per-frequency Control Channel Message Decode Rate samples. These are short-interval source samples, not warning log lines.", false),
         new("Message-rate zero rate", $"{agg.LowDecodeWarningZeroPercent:F2}%", "Percent of per-frequency Control Channel Message Decode Rate samples reporting 0/sec.", agg.LowDecodeWarningLines >= 20 && agg.LowDecodeWarningZeroPercent >= 25.0),
         new("Control-channel retunes", agg.Retunes.ToString("N0", CultureInfo.InvariantCulture), "High counts can indicate weak/unstable control-channel reception or incorrect channel list.", agg.Retunes >= Math.Max(20, agg.Windows * 4)),
-        new("Recorded calls concluded", agg.CallsConcluded.ToString("N0", CultureInfo.InvariantCulture), "Count of Concluding Recorded Call lines.", false),
+        new("Recorded calls concluded", agg.CallsConcluded.ToString("N0", CultureInfo.InvariantCulture), "Recorded call conclusions, including Pro calls that ended without audio.", false),
         new("No transmissions recorded", agg.NoTxRecorded.ToString("N0", CultureInfo.InvariantCulture), "Calls where trunk-recorder reported no transmission audio was recorded.", agg.NoTxRecorded > 0),
         new("Recorder capacity exhausted", agg.RecorderExhausted.ToString("N0", CultureInfo.InvariantCulture), "Calls dropped because all configured recorders for the needed source/system were busy.", agg.RecorderExhausted > 0),
         new("TR CPU max", agg.MaxTrCpuPercent > 0 ? $"{agg.MaxTrCpuPercent:F0}%" : "N/A", "Maximum sampled trunk-recorder CPU percent in this health window. 100% is one fully saturated core.", agg.MaxTrCpuPercent >= 70),
@@ -532,6 +538,7 @@ public sealed class TrHealthTroubleshootService
         return rows
             .Where(r => IsDisplaySystemScope(r.Scope))
             .GroupBy(r => r.Scope, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Any(TrHealthCollector.HasAnyHealthSignal))
             .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
             .Select(g =>
             {
@@ -737,19 +744,24 @@ public sealed class TrHealthTroubleshootService
         return rows;
     }
 
-    private static IReadOnlyList<TrHealthMetricDto> BuildRfMetricRows(TrHealthAggregate agg) =>
+    private static IReadOnlyList<TrHealthMetricDto> BuildRfMetricRows(TrHealthAggregate agg, TrHealthAggregate resources, int journalRows) =>
     [
-        new("CC summary decode rate", FormatCcSummaryDecodeRateWithConfidence(agg), "Periodic Control Channel Decode Rates msg/sec. This is the primary RF-health decode metric.", HasSufficientCcSummarySamples(agg) && agg.CcSummaryAvgDecodeRate < 10.0),
-        new("CC summary zero rate", $"{agg.CcSummaryDecodeZeroPercent:F2}%", $"{agg.CcSummaryDecodeZero:N0} zero sample(s) across {agg.CcSummaryDecodeSampleLines:N0} CC summary sample(s).", HasSufficientCcSummarySamples(agg) && agg.CcSummaryDecodeZeroPercent >= 10.0),
+        new("CC summary decode rate", agg.CcSummaryDecodeSampleLines > 0 ? $"{agg.CcSummaryAvgDecodeRate:F2} msg/sec" : "N/A",
+            $"{agg.CcSummaryDecodeSampleLines:N0} periodic control-channel samples." +
+            (HasSufficientCcSummarySamples(agg) ? "" : " Too few samples for a confident RF assessment."),
+            HasSufficientCcSummarySamples(agg) && agg.CcSummaryAvgDecodeRate < 10.0),
+        new("CC summary zero rate", agg.CcSummaryDecodeSampleLines > 0 ? $"{agg.CcSummaryDecodeZeroPercent:F2}%" : "N/A", $"{agg.CcSummaryDecodeZero:N0} zero sample(s) across {agg.CcSummaryDecodeSampleLines:N0} CC summary sample(s).", HasSufficientCcSummarySamples(agg) && agg.CcSummaryDecodeZeroPercent >= 10.0),
         new("CC message-rate samples", agg.LowDecodeWarningLines.ToString("N0", CultureInfo.InvariantCulture), "Per-frequency Control Channel Message Decode Rate samples. These are evidence volume, not an issue by themselves; the zero-rate row owns the condition.", false),
         new("Message-rate zero rate", $"{agg.LowDecodeWarningZeroPercent:F2}%", $"{agg.LowDecodeWarningZero:N0} zero sample(s) across {agg.LowDecodeWarningLines:N0} per-frequency message-rate sample(s).", agg.LowDecodeWarningLines >= 20 && agg.LowDecodeWarningZeroPercent >= 25.0),
         new("Retunes", agg.Retunes.ToString("N0", CultureInfo.InvariantCulture), "Control-channel retune events in the selected window.", agg.Retunes >= Math.Max(20, agg.Windows * 4)),
+        new("P25 recorder starts", agg.CallsStarted.ToString("N0", CultureInfo.InvariantCulture), "P25 recorder starts, including Phase 2.", false),
+        new("Concluded calls", agg.CallsConcluded.ToString("N0", CultureInfo.InvariantCulture), "Recorder outcomes including Pro calls that ended without audio. Encrypted skips are excluded.", false),
         new("No transmissions", agg.NoTxRecorded.ToString("N0", CultureInfo.InvariantCulture), agg.CallsConcluded > 0 ? $"{agg.NoTxRecorded * 100.0 / agg.CallsConcluded:F2}% of concluded calls." : "No concluded calls in window.", agg.NoTxRecorded > 0),
         new("Recorder exhausted", agg.RecorderExhausted.ToString("N0", CultureInfo.InvariantCulture), "Calls TR could not assign because no recorder was free.", agg.RecorderExhausted > 0),
-        new("TR CPU max", agg.MaxTrCpuPercent > 0 ? $"{agg.MaxTrCpuPercent:F0}%" : "N/A", "Maximum sampled trunk-recorder CPU percent. 100% is one fully saturated core.", agg.MaxTrCpuPercent >= 70),
-        new("TR RSS max", agg.MaxTrRssMb > 0 ? $"{agg.MaxTrRssMb:F0} MB" : "N/A", "Maximum resident memory used by trunk-recorder.", agg.MaxTrRssMb >= 1536),
-        new("Host temp max", agg.MaxHostTempC > 0 ? $"{agg.MaxHostTempC:F1} C" : "N/A", "Maximum sampled host thermal-zone temperature.", agg.MaxHostTempC >= 75),
-        new("Health rows", agg.Windows.ToString("N0", CultureInfo.InvariantCulture), "Stored 5-minute health buckets used in this analysis.", agg.Windows == 0)
+        new("TR CPU max", resources.MaxTrCpuPercent > 0 ? $"{resources.MaxTrCpuPercent:F0}%" : "N/A", "Maximum sampled recorder CPU percent. 100% is one fully saturated core.", resources.MaxTrCpuPercent >= 70),
+        new("TR RSS max", resources.MaxTrRssMb > 0 ? $"{resources.MaxTrRssMb:F0} MB" : "N/A", "Maximum resident memory used by the recorder.", resources.MaxTrRssMb >= 1536),
+        new("Host temp max", resources.MaxHostTempC > 0 ? $"{resources.MaxHostTempC:F1} C" : "N/A", "Maximum sampled host thermal-zone temperature.", resources.MaxHostTempC >= 75),
+        new("Health rows", agg.Windows.ToString("N0", CultureInfo.InvariantCulture), $"{agg.Windows - journalRows} stored buckets and {journalRows} buckets read directly from the recorder journal.", agg.Windows == 0)
     ];
 
     private static IReadOnlyList<TrHealthMetricDto> BuildRfComparisonRows(TrHealthAggregate current, TrHealthAggregate prior)
@@ -1573,7 +1585,7 @@ public sealed class TrHealthTroubleshootService
         }
     }
 
-    private async Task<List<TrHealthSampleDto>> ListHealthSamplesWithExactBoundariesAsync(long start, long end, CancellationToken ct)
+    private async Task<List<TrHealthSampleDto>> ListHealthSamplesWithExactBoundariesAsync(string? system, long start, long end, CancellationToken ct)
     {
         var rows = await _database.ListHealthSamplesAsync(start, end, ct);
         if (end <= start || (OperatingSystem.IsWindows() && _journalRangeReader == null))
@@ -1581,10 +1593,27 @@ public sealed class TrHealthTroubleshootService
 
         var startUtc = DateTimeOffset.FromUnixTimeSeconds(start).UtcDateTime;
         var endUtc = DateTimeOffset.FromUnixTimeSeconds(end).UtcDateTime;
-        foreach (var (boundaryStart, boundaryEnd) in BuildPartialBoundaryRanges(startUtc, endUtc))
+        // A field comparison can end before the collector polls its last complete bucket.
+        // Read missing evidence for short windows only. Never write it back or count a stored bucket twice.
+        var stored = rows.Where(r => string.IsNullOrWhiteSpace(system)
+                ? IsDisplaySystemScope(r.Scope)
+                : string.Equals(r.Scope, system, StringComparison.OrdinalIgnoreCase))
+            .Select(r => r.WindowStartUtc.ToUniversalTime()).ToHashSet();
+        var completeBuckets = (FloorToFiveMinutes(endUtc) - CeilingToFiveMinutes(startUtc)).TotalMinutes / 5;
+        if (_config.TrunkRecorder.HealthWindowMinutes == 5 && end - start <= 1800 && stored.Count < completeBuckets)
         {
-            var log = await ReadJournalRangeAsync(boundaryStart, boundaryEnd, ct);
-            rows.AddRange(ParseJournalSamples(log, boundaryStart, boundaryEnd));
+            var log = await ReadJournalRangeAsync(startUtc, endUtc, ct);
+            var existing = rows.ToLookup(row => row.WindowStartUtc.ToUniversalTime(), row => row.Scope);
+            rows.AddRange(ParseJournalSamples(log, startUtc, endUtc).Where(row =>
+                !existing[row.WindowStartUtc].Contains(row.Scope, StringComparer.OrdinalIgnoreCase)));
+        }
+        else
+        {
+            foreach (var (boundaryStart, boundaryEnd) in BuildPartialBoundaryRanges(startUtc, endUtc))
+            {
+                var log = await ReadJournalRangeAsync(boundaryStart, boundaryEnd, ct);
+                rows.AddRange(ParseJournalSamples(log, boundaryStart, boundaryEnd));
+            }
         }
 
         return rows
@@ -1633,6 +1662,7 @@ public sealed class TrHealthTroubleshootService
 
         return buckets
             .Select(kvp => TrHealthCollector.BuildSample(kvp.Key.Scope, kvp.Key.StartUtc, kvp.Key.StartUtc.AddMinutes(5), string.Join('\n', kvp.Value)))
+            .Where(row => IsGlobal(row) || TrHealthCollector.HasAnyHealthSignal(row))
             .OrderBy(r => r.WindowStartUtc)
             .ThenBy(r => r.Scope, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -1708,6 +1738,7 @@ public sealed class TrHealthTroubleshootService
             lowDecodeWarningZero,
             lowDecodeWarningRateTotal,
             rows.Sum(r => r.Retunes),
+            rows.Sum(r => r.CallsStarted),
             rows.Sum(r => r.CallsConcluded),
             rows.Sum(r => r.UpdateNotGrant),
             rows.Sum(r => r.NoTxRecorded),
@@ -1813,6 +1844,7 @@ public sealed class TrHealthTroubleshootService
         int LowDecodeWarningZero,
         double LowDecodeWarningRateTotal,
         int Retunes,
+        int CallsStarted,
         int CallsConcluded,
         int UpdateNotGrant,
         int NoTxRecorded,

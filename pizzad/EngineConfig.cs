@@ -562,6 +562,7 @@ public sealed class TrunkRecorderConfig
     public string TalkgroupsPath { get; set; } = "/etc/trunk-recorder/talkgroups.csv";
     public string LogServiceName { get; set; } = "trunk-recorder";
     public int HealthWindowMinutes { get; set; } = 5;
+    public int LiveDecodeIntervalSeconds { get; set; }
 }
 
 public sealed class SiteSetupConfig
