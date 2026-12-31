@@ -63,6 +63,13 @@ builder.Services.AddHttpClient<RadioAiCompletionMonitor>(client =>
 builder.Services.AddSingleton<RadioHealthSummaryService>();
 builder.Services.AddHostedService<RadioHealthPublisher>();
 builder.Services.AddSingleton<EnginePipeline>();
+builder.Services.AddHttpClient(nameof(RemoteTranscriptionUploader))
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+    {
+        UseCookies = false,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+    });
+builder.Services.AddSingleton<RemoteTranscriptionUploader>();
 builder.Services.AddSingleton<RemoteTranscriptionHealthService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RemoteTranscriptionHealthService>());
 builder.Services.AddSingleton<DashboardService>();

@@ -3185,7 +3185,7 @@ public sealed partial class EngineDatabase
                 COALESCE(SUM(request_bytes), 0) AS request_bytes,
                 COALESCE(SUM(response_bytes), 0) AS response_bytes,
                 COALESCE(SUM(total_bytes), 0) AS total_bytes,
-                COALESCE(SUM(CASE WHEN total_bytes > 0 THEN 1 ELSE 0 END), 0) AS requests,
+                COUNT(*) AS requests,
                 COALESCE(SUM(CASE WHEN missing_audio != 0 THEN 1 ELSE 0 END), 0) AS missing_audio
             FROM remote_bandwidth_usage
             WHERE ($start IS NULL OR timestamp_utc >= $start)

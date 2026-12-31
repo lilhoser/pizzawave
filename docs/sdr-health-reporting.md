@@ -51,6 +51,23 @@ SFTP/VPN connection overhead is additional and has not been measured; no audio,
 IQ, historical diagnostics or backend binaries are transferred by the reporter.
 The existing NAS timer/identity forwards small JSON on the local network.
 
+## Remote transcription coverage
+
+The [lossless upload path](remote-faster-whisper.md#lossless-uploads) uses
+the existing remote transcription dependency. The receiver checks current
+endpoint health and model identity. A WAV-only server remains supported.
+Confirm useful service with recent transcription counts and pending jobs.
+Check the server's successful packed request count and the local ledger for
+transport verification. Endpoint availability alone cannot confirm delivery.
+
+The existing `remote-transcription-bandwidth-critical` finding still uses
+1,000,000,000 application bytes over 24 hours for an active remote destination.
+Newer rows include attempts and retries. Older estimates can share a window.
+An interrupted upload may contribute an upper bound, and missing bookkeeping
+can understate use. The ledger cannot measure traffic for the whole link.
+The compact report keeps the same freshness, escalation and size limits. It
+does not export per-call details, URLs, tokens or recording metadata.
+
 ## Activation progress
 
 Reporter installed from clean source. Initial package SHA-256

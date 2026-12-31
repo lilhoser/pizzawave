@@ -12,20 +12,9 @@ public sealed class RemoteBandwidthEstimatorServiceTests
         var database = new EngineDatabase(config, NullLogger<EngineDatabase>.Instance);
         await database.InitializeAsync(CancellationToken.None);
         var service = new RemoteBandwidthEstimatorService(config, database, NullLogger<RemoteBandwidthEstimatorService>.Instance);
-        var wavPath = Path.Combine(config.Storage.AudioRoot, "call.wav");
-        Directory.CreateDirectory(config.Storage.AudioRoot);
-        WritePcmWav(wavPath, dataBytes: 1600, sampleRate: 8000);
-
-        await service.RecordTranscriptionAsync(new EngineCall
-        {
-            Id = 123,
-            UniqueKey = "call-123",
-            StartTime = DateTimeOffset.UtcNow.AddMinutes(-1).ToUnixTimeSeconds(),
-            StopTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            AudioPath = "call.wav",
-            Transcription = "unit test transcription",
-            TranscriptionStatus = "ok"
-        }, CancellationToken.None);
+        var endpoint = $"{config.Transcription.OpenAiBaseUrl}/audio/transcriptions";
+        await service.RecordTranscriptionAttemptAsync(123, DateTime.UtcNow.AddMinutes(-1), endpoint,
+            2301, 117, "wav, HTTP 200", false, CancellationToken.None);
 
         var report = await service.BuildReportAsync(
             DateTimeOffset.UtcNow.AddHours(-1).ToUnixTimeSeconds(),
@@ -34,10 +23,30 @@ public sealed class RemoteBandwidthEstimatorServiceTests
 
         Assert.Equal("sqlite:remote_bandwidth_usage", report.Ledger);
         Assert.Equal(1, report.Summary.Requests);
-        Assert.True(report.Summary.RequestBytes > 0);
-        Assert.True(report.Summary.ResponseBytes > 0);
+        Assert.Equal(2301, report.Summary.RequestBytes);
+        Assert.Equal(117, report.Summary.ResponseBytes);
         Assert.Contains(report.ByActivity, row => row.Activity == "remote transcription");
         Assert.Contains(report.Entries, row => row.Activity == "remote transcription" && row.Endpoint.Contains("/audio/transcriptions", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AttemptUsesItsOwnDestinationAndIncludesTheFinalSecond()
+    {
+        using var temp = new TempStore();
+        var config = temp.CreateConfig(remoteTranscription: false);
+        var db = new EngineDatabase(config, NullLogger<EngineDatabase>.Instance);
+        await db.InitializeAsync(CancellationToken.None);
+        var ledger = new RemoteBandwidthEstimatorService(config, db, NullLogger<RemoteBandwidthEstimatorService>.Instance);
+        var end = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 10;
+        var time = DateTimeOffset.FromUnixTimeSeconds(end).AddMilliseconds(850).UtcDateTime;
+        await ledger.RecordTranscriptionAttemptAsync(1, time, "https://remote.example/v1/upload?test=secret",
+            100, 5, "wav", false, CancellationToken.None);
+        await ledger.RecordTranscriptionAttemptAsync(2, time, "http://[::1]/v1/upload",
+            200, 10, "wav", false, CancellationToken.None);
+        var report = await ledger.BuildReportAsync(end - 5, end, CancellationToken.None);
+        Assert.Equal(105, report.Summary.TotalBytes);
+        Assert.Equal("https://remote.example/v1/upload", Assert.Single(report.Entries).Endpoint);
+        Assert.Empty((await ledger.BuildReportAsync(end + 1, end + 2, CancellationToken.None)).Entries);
     }
 
     [Fact]
@@ -113,26 +122,6 @@ public sealed class RemoteBandwidthEstimatorServiceTests
         Assert.Equal(10, report.Entries.Count);
         Assert.Equal(35, report.ByTimeActivity.Sum(row => row.Requests));
         Assert.Equal(2, report.ByActivity.Count);
-    }
-
-    private static void WritePcmWav(string path, int dataBytes, int sampleRate)
-    {
-        using var stream = File.Create(path);
-        using var writer = new BinaryWriter(stream);
-        writer.Write("RIFF"u8.ToArray());
-        writer.Write(36 + dataBytes);
-        writer.Write("WAVE"u8.ToArray());
-        writer.Write("fmt "u8.ToArray());
-        writer.Write(16);
-        writer.Write((short)1);
-        writer.Write((short)1);
-        writer.Write(sampleRate);
-        writer.Write(sampleRate * 2);
-        writer.Write((short)2);
-        writer.Write((short)16);
-        writer.Write("data"u8.ToArray());
-        writer.Write(dataBytes);
-        writer.Write(new byte[dataBytes]);
     }
 
     private sealed class TempStore : IDisposable

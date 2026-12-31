@@ -184,6 +184,20 @@ public sealed class RadioHealthSummaryTests
     }
 
     [Fact]
+    public void RemoteUploadVolumeKeepsPipelineCoverageAndFreshnessWithoutExportingDetails()
+    {
+        var source = Source(Finding("remote-transcription-bandwidth-critical", "critical"));
+        var assessment = new RadioHealthAssessment();
+        var report = assessment.Assess(source, Now, PipelineHealth());
+        Assert.Equal("critical", Assert.Single(report.Exceptions).Severity);
+        Assert.Contains("Transcription traffic", report.Impact);
+        Assert.DoesNotContain("private", System.Text.Encoding.UTF8.GetString(report.Serialize()));
+        var stale = assessment.Assess(source with { GeneratedAtUtc = Now.AddHours(-1) }, Now, PipelineHealth());
+        Assert.Empty(stale.Exceptions);
+        Assert.Contains("recorder-pipeline", stale.Coverage.Missing);
+    }
+
+    [Fact]
     public void SpecificFindingLinksUseTheWebUiAndSafeIds()
     {
         var issue = Assert.Single(new RadioHealthAssessment().Assess(Source(Finding()), Now).Exceptions);
