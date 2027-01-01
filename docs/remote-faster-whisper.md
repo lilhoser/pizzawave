@@ -158,6 +158,81 @@ server failures remain pending and are retried after the endpoint health check
 recovers; invalid requests still become terminal engine failures so
 configuration and payload defects remain visible.
 
+## Lossless uploads
+
+A PizzaWave node can send less audio data to the bundled faster-whisper
+server without changing the audio that the model receives. The node checks
+the existing health response. No new service, codec package or credential is
+needed. The generic OpenAI and LM Studio providers keep their usual WAV path.
+
+Upgrade the server or the node first. Old nodes continue to use
+`POST /v1/audio/transcriptions`. A new node uses that path until the server
+reports a healthy, matching model and explicitly advertises
+`pcm16-zlib-v1` in the `audio_upload_encodings` array at `GET /health`.
+A failed probe, a changed base URL or model, or a success older than 90 seconds
+disables packing until a new successful probe. Missing capability is compatible
+with normal operation.
+
+The packed request uses `POST /v1/audio/transcriptions/pcm16-zlib-v1`.
+It keeps the same bearer token, model field and response contract. The file
+part is `application/zlib`. The new route requires a fixed Content-Length and
+allows up to 16 KiB of multipart framing and fields above its audio cap. The
+server checks authentication and the envelope before parsing the form. It
+bounds the file, inflated frame and reconstructed WAV independently. The WAV
+limit is the smaller of the server upload limit and 4 MiB.
+
+Only mono PCM16 WAVs at 8 or 16 kHz with the expected 44-byte header qualify.
+The single zlib stream contains that header, one byte giving the sample repeat
+count, the low bytes followed by the high bytes of the stored samples, and any
+validated trailing RIFF chunks with their original padding. A repeat count of
+two requires identical adjacent sample pairs throughout a 16 kHz file. All
+other eligible files use one. The server restores every byte before passing
+the file to the same recognizer. The node keeps WAV for unsupported layouts,
+oversize files and cases that would save at most 64 bytes.
+
+### Verify a rollout
+
+1. Check the server model and capabilities at `/health`. An advertised
+   capability alone does not prove the node is using it.
+2. Observe ordinary traffic or one approved Settings test. Check that
+   `packed_requests` increases on the server for successful packed work.
+   For a non-loopback destination, inspect the node's Bandwidth ledger or
+   `GET /api/v1/system/remote-bandwidth`. Look for the format, original WAV
+   size, transmitted audio size and HTTP result in each row's basis.
+3. Compare similar periods and audio durations. Watch the queue, pending
+   jobs, recent transcriptions, latency and endpoint health. A smaller upload
+   cannot fix lost receiver coverage or an unavailable inference service.
+
+New remote transcription rows describe individual requests at the time of
+the attempt. They include settings tests, retries and WAV fallback. A failed
+connection before serialization contributes one attempt and zero upload
+bytes. A partial write is an upper bound. An incomplete response may be
+absent. Totals include multipart framing and response bodies but exclude HTTP
+headers, TLS, retransmissions and unrelated traffic. Older estimates and AI
+estimates remain in the ledger. An unavailable ledger can leave gaps without
+preventing transcription.
+
+### Transport rollback
+
+Reverting either component to a WAV-only build restores the ordinary route.
+A packed-route HTTP 404, 405 or 415 triggers a single retry with the original
+WAV and suppresses packing for that endpoint for five minutes. Other responses
+and timeouts do not trigger a second inline upload. Existing outage handling
+still applies. Verify successful requests and a draining queue after rollback.
+
+### Test without a GPU
+
+Run the backend tests and the Python endpoint tests from the repository root.
+In an isolated Python test environment with FastAPI, Uvicorn and
+`python-multipart`, install `httpx` for TestClient. The test substitutes a
+local recognizer and needs no model weights. A tested set is FastAPI 0.115.6,
+Uvicorn 0.34.0, python-multipart 0.0.20 and httpx 0.28.1.
+
+```powershell
+dotnet test .\pizzad.Tests\pizzad.Tests.csproj --filter "FullyQualifiedName~RemoteTranscription|FullyQualifiedName~RemoteBandwidth|FullyQualifiedName~RadioHealthSummary"
+python -m unittest discover -s scripts/tests -p test_remote_faster_whisper_server.py
+```
+
 ## Model Selection
 
 Start with `small` on an RTX-class GPU. Move to `medium` only after confirming

@@ -56,7 +56,8 @@ public sealed class CallstreamPayload
     public byte[] PcmS16Le { get; }
     public int SampleRate { get; }
 
-    public static async Task<CallstreamPayload> ReadAsync(Stream stream, int sampleRate, CancellationToken ct)
+    public static async Task<CallstreamPayload> ReadAsync(Stream stream, int sampleRate, CancellationToken ct,
+        int maxSamples = MaxSampleCount, int maxMetadataBytes = (int)MaxJsonLength)
     {
         var buffer4 = new byte[4];
         var buffer8 = new byte[8];
@@ -67,12 +68,12 @@ public sealed class CallstreamPayload
 
         await stream.ReadExactlyAsync(buffer8, ct);
         var jsonLength = BitConverter.ToInt64(buffer8, 0);
-        if (jsonLength <= 0 || jsonLength > MaxJsonLength)
+        if (jsonLength <= 0 || jsonLength > Math.Min(maxMetadataBytes, MaxJsonLength))
             throw new InvalidDataException($"Invalid callstream metadata length: {jsonLength}.");
 
         await stream.ReadExactlyAsync(buffer4, ct);
         var sampleCount = BitConverter.ToInt32(buffer4, 0);
-        if (sampleCount <= 0 || sampleCount > MaxSampleCount)
+        if (sampleCount <= 0 || sampleCount > Math.Min(maxSamples, MaxSampleCount))
             throw new InvalidDataException($"Invalid callstream sample count: {sampleCount}.");
 
         var jsonBuffer = new byte[jsonLength];

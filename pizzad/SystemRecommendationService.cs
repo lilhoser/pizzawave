@@ -21,12 +21,14 @@ public sealed class SystemRecommendationService
     private readonly RemoteBandwidthEstimatorService _bandwidth;
     private readonly TrHealthTroubleshootService _trHealth;
     private readonly RemoteTranscriptionHealthService? _remoteTranscriptionHealth;
+    private readonly ReceiverDiversity? _receivers;
     private readonly SemaphoreSlim _cacheGate = new(1, 1);
     private SystemRecommendationsDto? _cachedRecommendations;
     private DateTimeOffset _cachedRecommendationsAt = DateTimeOffset.MinValue;
     private Task<SystemRecommendationsDto>? _recommendationBuildTask;
 
-    public SystemRecommendationService(EngineConfig config, EngineDatabase database, EnginePipeline pipeline, IngestControlService ingestControl, LiveTrActivityMonitor liveTrActivity, TalkgroupCatalogService catalog, RemoteBandwidthEstimatorService bandwidth, TrHealthTroubleshootService trHealth, RemoteTranscriptionHealthService? remoteTranscriptionHealth = null)
+    public SystemRecommendationService(EngineConfig config, EngineDatabase database, EnginePipeline pipeline, IngestControlService ingestControl, LiveTrActivityMonitor liveTrActivity, TalkgroupCatalogService catalog, RemoteBandwidthEstimatorService bandwidth, TrHealthTroubleshootService trHealth, RemoteTranscriptionHealthService? remoteTranscriptionHealth = null,
+        ReceiverDiversity? receivers = null)
     {
         _config = config;
         _database = database;
@@ -37,6 +39,7 @@ public sealed class SystemRecommendationService
         _bandwidth = bandwidth;
         _trHealth = trHealth;
         _remoteTranscriptionHealth = remoteTranscriptionHealth;
+        _receivers = receivers;
     }
 
     public async Task<SystemRecommendationsDto> BuildAsync(CancellationToken ct)
@@ -216,11 +219,11 @@ public sealed class SystemRecommendationService
         {
             var diagnostics = new List<RecommendationDiagnosticDto>
             {
-                new("24h remote transcription", FormatBytes(remoteTranscriptionBytes), "issue", $"{remoteTranscription?.Requests ?? 0:N0} remote transcription upload(s) estimated in the last 24 hours."),
-                new("Request bytes", FormatBytes(remoteTranscription?.RequestBytes ?? 0), "issue", "Estimated outbound audio upload volume to the remote transcription endpoint."),
-                new("Response bytes", FormatBytes(remoteTranscription?.ResponseBytes ?? 0), "info", "Estimated response payload volume from the remote transcription endpoint."),
+                new("24h remote transcription", FormatBytes(remoteTranscriptionBytes), "issue", $"{remoteTranscription?.Requests ?? 0:N0} remote transcription ledger entries in the last 24 hours."),
+                new("Request bytes", FormatBytes(remoteTranscription?.RequestBytes ?? 0), "issue", "Outbound multipart bodies including audio and model fields. Older entries use estimates."),
+                new("Response bytes", FormatBytes(remoteTranscription?.ResponseBytes ?? 0), "info", "Response body bytes from the transcription endpoint. Older entries use estimates."),
                 new("Endpoint", bandwidth.TranscriptionEndpoint, "issue", $"Remote host: {bandwidth.RemoteHost}."),
-                new("Estimate basis", "derived", "info", bandwidth.Notes)
+                new("Measurement basis", "payloads", "info", bandwidth.Notes)
             };
 
             rows.Add(new SystemRecommendationDto(
@@ -228,7 +231,7 @@ public sealed class SystemRecommendationService
                 "network",
                 "critical",
                 "Remote transcription bandwidth is critically high",
-                $"Remote transcription is estimated at {FormatBytes(remoteTranscriptionBytes)} in the last 24 hours. On a metered or QoS-limited link, this can starve LM Link, remote transcription, and normal operator access.",
+                $"The ledger shows {FormatBytes(remoteTranscriptionBytes)} of remote transcription payloads in the last 24 hours. On a metered or QoS-limited link, this can starve LM Link, remote transcription, and normal operator access.",
                 ingest.Paused ? "Live ingest is already paused. Remedy the transcription routing or bandwidth policy before resuming." : "Pause ingest indefinitely if the link is constrained, then switch transcription local/deferred or reduce captured call volume before resuming.",
                 new RecommendationTargetDto("metrics", "bandwidth", ""),
                 ingest.Paused
@@ -236,6 +239,10 @@ public sealed class SystemRecommendationService
                     : [new RecommendationActionDto("pause-ingest", "Pause ingest indefinitely", "Drop new live callstream payloads until an operator manually resumes ingest.")])
                 { Runbook = BuildRunbook("remote-transcription-bandwidth-critical") with { Diagnostics = diagnostics } });
         }
+
+        if (_config.Setup.Completed && !ingest.Paused &&
+            _receivers?.Snapshot()?.Recommendation() is { } diversity)
+            rows.Add(diversity);
 
         var fault = TrServiceFaultReader.ReadLatest();
         var controlState = TrServiceControlStateReader.ReadLatest();
@@ -1068,14 +1075,14 @@ public sealed class SystemRecommendationService
         "remote-transcription-bandwidth-critical" => new RecommendationRunbookDto(
             "Reduce Remote Transcription Bandwidth",
             "Stop runaway remote audio upload volume before it destabilizes a constrained uplink or the remote LM/transcription path.",
-            ["The finding is based on estimated audio upload volume over the last 24 hours.", "Remote-faster-whisper sends audio files over the network for each completed call.", "Pausing ingest is a protective operator action; it drops new live payloads until manually resumed."],
+            ["The finding uses 24 hours of request and response bodies, including any historical estimates.", "Check the upload format and repeated attempts. A server advertising compatible lossless audio can reduce each upload.", "Pausing ingest drops new live payloads until manually resumed."],
             [
                 new RecommendationRunbookStepDto("Pause ingest if the link is constrained", "Use Pause ingest indefinitely when Starlink/QoS throttling or remote transcription instability is more dangerous than dropping additional live calls.", new RecommendationTargetDto("system", "recommendations", "")),
                 new RecommendationRunbookStepDto("Open bandwidth metrics", "Review Metrics > Bandwidth for daily totals, request counts, and whether remote transcription is the dominant source.", new RecommendationTargetDto("metrics", "bandwidth", "")),
                 new RecommendationRunbookStepDto("Reduce the source of uploads", "Prefer local transcription, deferred/batch transcription, or Setup-level exclusion of noisy talkgroups before resuming live ingest on a constrained uplink.", new RecommendationTargetDto("setup", "talkgroups", "")),
                 new RecommendationRunbookStepDto("Resume only after policy is fixed", "Resume ingest after the transcription route or capture policy no longer pushes gigabytes per day across the remote link.", new RecommendationTargetDto("pizzad", "service", ""))
             ],
-            "This recommendation uses derived estimates, not packet capture. Treat it as a critical operational warning when the order of magnitude is gigabytes per day."),
+            "The ledger excludes network overhead. Check actual uplink traffic and retained call coverage before changing capture policy."),
         "tr-live-silent" => new RecommendationRunbookDto(
             "Restore Live TR Data",
             "Determine whether trunk-recorder stopped, restart-looped, lost its SDR source, or is running but no longer sending callstream or health data to PizzaWave.",

@@ -32,6 +32,7 @@ builder.Services.AddSingleton<EventStream>();
 builder.Services.AddSingleton<AuthService>();
 builder.Services.AddSingleton<CredentialStore>();
 builder.Services.AddSingleton<IngestControlService>();
+builder.Services.AddSingleton<ReceiverDiversity>();
 builder.Services.AddSingleton<EngineAlertService>();
 builder.Services.AddSingleton<TalkgroupCatalogService>();
 builder.Services.AddSingleton<TalkgroupResolver>();
@@ -63,6 +64,13 @@ builder.Services.AddHttpClient<RadioAiCompletionMonitor>(client =>
 builder.Services.AddSingleton<RadioHealthSummaryService>();
 builder.Services.AddHostedService<RadioHealthPublisher>();
 builder.Services.AddSingleton<EnginePipeline>();
+builder.Services.AddHttpClient(nameof(RemoteTranscriptionUploader))
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+    {
+        UseCookies = false,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+    });
+builder.Services.AddSingleton<RemoteTranscriptionUploader>();
 builder.Services.AddSingleton<RemoteTranscriptionHealthService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RemoteTranscriptionHealthService>());
 builder.Services.AddSingleton<DashboardService>();

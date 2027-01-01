@@ -11,6 +11,7 @@ public sealed class SettingsValidationService
     private readonly EngineConfig _config;
     private readonly EngineDatabase _database;
     private readonly CredentialStore _credentials;
+    private readonly RemoteTranscriptionUploader _uploads;
     private readonly ILogger<SettingsValidationService> _logger;
     private static readonly SemaphoreSlim ModelDownloadLock = new(1, 1);
     private static readonly HashSet<string> ActiveModelDownloads = new(StringComparer.OrdinalIgnoreCase);
@@ -29,11 +30,12 @@ public sealed class SettingsValidationService
         ["small-en-us"] = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
     };
 
-    public SettingsValidationService(EngineConfig config, EngineDatabase database, CredentialStore credentials, ILogger<SettingsValidationService> logger)
+    public SettingsValidationService(EngineConfig config, EngineDatabase database, CredentialStore credentials, RemoteTranscriptionUploader uploads, ILogger<SettingsValidationService> logger)
     {
         _config = config;
         _database = database;
         _credentials = credentials;
+        _uploads = uploads;
         _logger = logger;
     }
 
@@ -292,7 +294,7 @@ public sealed class SettingsValidationService
                 return endpoint;
             }
             var testAudioPath = await PrepareTestAudioAsync(call, ct);
-            return await TestOpenAiTranscriptionAsync(call, testAudioPath, ct);
+            return await TestOpenAiTranscriptionAsync(call, provider, testAudioPath, ct);
         }
         return new { ok = false, message = $"Unknown transcription provider: {provider}" };
     }
@@ -606,22 +608,14 @@ public sealed class SettingsValidationService
         return $"{call.Id} ({when}, {call.Category}, {tg})";
     }
 
-    private async Task<object> TestOpenAiTranscriptionAsync(EngineCall call, string audioPath, CancellationToken ct)
+    private async Task<object> TestOpenAiTranscriptionAsync(EngineCall call, string provider, string audioPath, CancellationToken ct)
     {
         var baseUrl = (_config.Transcription.OpenAiBaseUrl ?? string.Empty).TrimEnd('/');
         if (string.IsNullOrWhiteSpace(baseUrl))
             return new { ok = false, message = "Base URL is required." };
-        var model = string.IsNullOrWhiteSpace(_config.Transcription.OpenAiModel) ? "whisper-1" : _config.Transcription.OpenAiModel;
         var started = DateTime.UtcNow;
-        using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
-        if (!string.IsNullOrWhiteSpace(_config.Transcription.OpenAiApiKey))
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _config.Transcription.OpenAiApiKey);
-        using var content = new MultipartFormDataContent();
-        var audio = new ByteArrayContent(await File.ReadAllBytesAsync(audioPath, ct));
-        audio.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
-        content.Add(audio, "file", Path.GetFileName(audioPath));
-        content.Add(new StringContent(model), "model");
-        using var response = await client.PostAsync($"{baseUrl}/audio/transcriptions", content, ct);
+        using var response = await _uploads.PostAsync(call.Id, provider, baseUrl, await File.ReadAllBytesAsync(audioPath, ct),
+            Path.GetFileName(audioPath), TimeSpan.FromMinutes(10), ct);
         var json = await response.Content.ReadAsStringAsync(ct);
         if (!response.IsSuccessStatusCode)
             return new { ok = false, message = $"HTTP {(int)response.StatusCode}: {Trim(json, 300)}" };

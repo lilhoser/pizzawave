@@ -162,6 +162,7 @@ public sealed class RadioHealthAssessment
 
     private static string Consequence(string id) => id switch
     {
+        "receiver-primary-stale" => "Alternate packets are arriving without recent primary input. Calls may be missing.",
         "ingest-paused" or "tr-live-silent" => "New live calls may not enter the analysis pipeline.",
         "queue-pressure" or "remote-transcription-unavailable" => "Transcripts and downstream incident information may be delayed.",
         "ai-generation-health" => "Incident creation or updates may be incomplete or delayed.",

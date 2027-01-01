@@ -644,7 +644,11 @@ public sealed record HealthDto(
     AiCompletionHealthDto AiCompletionHealth,
     EmbeddingPipelineHealthDto EmbeddingHealth,
     string? WorkBlockedReason,
-    DateTime ServerTimeUtc);
+    DateTime ServerTimeUtc)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ReceiverDiversityHealth? ReceiverDiversity { get; init; }
+}
 
 public sealed record IncidentAnalysisQueueHealthDto(
     string Status,

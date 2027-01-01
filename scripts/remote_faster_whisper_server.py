@@ -6,13 +6,16 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import struct
 import tempfile
 import time
+import zlib
 from pathlib import Path
 from typing import Optional
 
 import uvicorn
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.routing import APIRoute
 from faster_whisper import WhisperModel
 
 
@@ -35,6 +38,7 @@ state: dict[str, object] = {
     "no_speech_threshold": 0.6,
     "started_at": time.time(),
     "requests": 0,
+    "packed_requests": 0,
     "failures": 0,
     "api_key": "",
     "max_upload_mb": 64,
@@ -127,6 +131,8 @@ def health() -> dict[str, object]:
         "no_speech_threshold": state["no_speech_threshold"],
         "uptime_seconds": round(time.time() - float(state["started_at"]), 1),
         "requests": state["requests"],
+        "packed_requests": state["packed_requests"],
+        "audio_upload_encodings": [PACKED_AUDIO],
         "failures": state["failures"],
         "auth_required": bool(state.get("api_key")),
         "max_upload_mb": state["max_upload_mb"],
@@ -140,6 +146,100 @@ def models() -> dict[str, object]:
     return {"object": "list", "data": [{"id": model_name, "object": "model", "owned_by": "pizzawave"}]}
 
 
+PACKED_AUDIO = "pcm16-zlib-v1"
+MAX_PACKED_WAV_BYTES = 4 * 1024 * 1024
+_WAV_HEADER = struct.Struct("<4sI4s4sIHHIIHH4sI")
+
+
+def unpack_wav(payload: bytes, upload_limit: int) -> bytearray:
+    """Restore one exact mono WAV, bounding both the coded and expanded sizes."""
+    limit = min(MAX_PACKED_WAV_BYTES, upload_limit)
+    if len(payload) > limit:
+        raise HTTPException(status_code=413, detail="packed upload too large")
+    stream = zlib.decompressobj()
+    try:
+        # One byte for the repeat count and one for overflow detection.
+        frame = stream.decompress(payload, limit + 2)
+    except zlib.error as exc:
+        raise HTTPException(status_code=400, detail="invalid packed stream") from exc
+    if len(frame) > limit + 1 or stream.unconsumed_tail:
+        raise HTTPException(status_code=413, detail="expanded upload too large")
+    if not stream.eof or stream.unused_data or len(frame) < 47:
+        raise HTTPException(status_code=400, detail="truncated or trailing packed data")
+
+    riff, size, wave, fmt, fmt_size, codec, channels, rate, bps, align, bits, data, length = _WAV_HEADER.unpack_from(frame)
+    repeat = frame[44]
+    if size + 8 > limit or length + 44 > limit:
+        raise HTTPException(status_code=413, detail="restored WAV too large")
+    trailer_length = size + 8 - _WAV_HEADER.size - length
+    if (riff != b"RIFF" or trailer_length < 0 or wave != b"WAVE" or fmt != b"fmt "
+            or fmt_size != 16 or codec != 1 or channels != 1 or rate not in (8000, 16000)
+            or bps != rate * 2 or align != 2 or bits != 16 or data != b"data"
+            or repeat not in (1, 2) or (repeat == 2 and rate != 16000)
+            or not length or length % (2 * repeat) or len(frame) != 45 + length // repeat + trailer_length):
+        raise HTTPException(status_code=400, detail="invalid packed PCM header or length")
+    count = length // (repeat * 2)
+    cursor = 45 + 2 * count
+    trailer = memoryview(frame)[cursor:]
+    # Verify all RIFF chunks before allocating or passing the file to the decoder.
+    chunk_count = 0
+    while cursor < len(frame):
+        if chunk_count >= 64 or len(frame) - cursor < 8:
+            raise HTTPException(status_code=400, detail="invalid trailing WAV chunk")
+        tag, n = struct.unpack_from("<4sI", frame, cursor)
+        cursor += 8 + n + (n & 1)
+        if tag in (b"data", b"fmt ") or cursor > len(frame):
+            raise HTTPException(status_code=400, detail="invalid trailing WAV chunk")
+        chunk_count += 1
+
+    wav = bytearray(size + 8)
+    wav[:44] = frame[:44]
+    wav[44 + length:] = trailer
+    planes = memoryview(frame)[45:45 + 2 * count]
+    for offset in range(44, 44 + 2 * repeat, 2):
+        wav[offset:44 + length:2 * repeat] = planes[:count]
+        wav[offset + 1:44 + length:2 * repeat] = planes[count:]
+    return wav
+
+
+class _PackedUploadRoute(APIRoute):
+    """Check the fixed-length envelope before FastAPI spools any multipart file."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def guarded(request: Request):
+            require_auth(request)
+            sizes = request.headers.getlist("content-length")
+            if (len(sizes) != 1 or "transfer-encoding" in request.headers
+                    or not sizes[0].isascii() or not sizes[0].isdecimal()):
+                raise HTTPException(status_code=411, detail="packed uploads require Content-Length")
+            limit = min(MAX_PACKED_WAV_BYTES, int(state["max_upload_mb"]) * 1024 * 1024)
+            # HTTP framing enforces the length. Allow 16 KiB for boundaries and fields.
+            if len(sizes[0]) > 10 or int(sizes[0]) > limit + 16 * 1024:
+                raise HTTPException(status_code=413, detail="packed request too large")
+            return await handler(request)
+
+        return guarded
+
+
+packed_router = APIRouter(route_class=_PackedUploadRoute)
+
+
+@packed_router.post(f"/v1/audio/transcriptions/{PACKED_AUDIO}")
+async def packed_transcriptions(
+    request: Request,
+    file: UploadFile = File(...),
+    model: Optional[str] = Form(default=None),
+    language: Optional[str] = Form(default=None),
+    response_format: Optional[str] = Form(default=None),
+) -> dict[str, object] | str:
+    return await _transcribe(request, file, model, language, response_format, packed=True)
+
+
+app.include_router(packed_router)
+
+
 @app.post("/v1/audio/transcriptions")
 async def transcriptions(
     request: Request,
@@ -148,24 +248,34 @@ async def transcriptions(
     language: Optional[str] = Form(default=None),
     response_format: Optional[str] = Form(default=None),
 ) -> dict[str, object] | str:
+    return await _transcribe(request, file, model, language, response_format, packed=False)
+
+
+async def _transcribe(request: Request, file: UploadFile, model: Optional[str], language: Optional[str],
+                      response_format: Optional[str], *, packed: bool) -> dict[str, object] | str:
     require_auth(request)
     whisper_model = state.get("model")
     if whisper_model is None:
         raise HTTPException(status_code=503, detail="faster-whisper model is not loaded")
 
-    suffix = Path(file.filename or "call.wav").suffix or ".wav"
+    suffix = ".wav" if packed else Path(file.filename or "call.wav").suffix or ".wav"
+    limit = int(state["max_upload_mb"]) * 1024 * 1024
     started = time.perf_counter()
     temp_path = ""
     try:
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as handle:
             temp_path = handle.name
-            while True:
-                chunk = await file.read(1024 * 1024)
-                if not chunk:
-                    break
-                if handle.tell() + len(chunk) > int(state["max_upload_mb"]) * 1024 * 1024:
-                    raise HTTPException(status_code=413, detail="uploaded audio exceeds configured size limit")
-                handle.write(chunk)
+            if packed:
+                payload = await file.read(min(MAX_PACKED_WAV_BYTES, limit) + 1)
+                handle.write(await asyncio.to_thread(unpack_wav, payload, limit))
+            else:
+                while True:
+                    chunk = await file.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    if handle.tell() + len(chunk) > limit:
+                        raise HTTPException(status_code=413, detail="uploaded audio exceeds configured size limit")
+                    handle.write(chunk)
 
         async with model_lock:
             segments, info = await asyncio.to_thread(
@@ -187,6 +297,8 @@ async def transcriptions(
 
         elapsed = time.perf_counter() - started
         state["requests"] = int(state["requests"]) + 1
+        if packed:
+            state["packed_requests"] = int(state["packed_requests"]) + 1
         duration = float(getattr(info, "duration", 0.0) or 0.0)
         if response_format == "text":
             return text

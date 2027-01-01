@@ -12,14 +12,16 @@ public sealed class RemoteTranscriptionHealthService : BackgroundService
     private readonly CredentialStore _credentials;
     private readonly EngineDatabase _database;
     private readonly ILogger<RemoteTranscriptionHealthService> _logger;
-    private readonly HttpClient _client = new() { Timeout = TimeSpan.FromSeconds(5) };
+    private readonly HttpClient _client;
     private readonly object _gate = new();
     private RemoteTranscriptionHealthSnapshot _snapshot;
     private bool _outageEmailSent;
     private long? _openOutageId;
 
-    public RemoteTranscriptionHealthService(EngineConfig config, CredentialStore credentials, EngineDatabase database, ILogger<RemoteTranscriptionHealthService> logger)
+    public RemoteTranscriptionHealthService(EngineConfig config, CredentialStore credentials, EngineDatabase database, ILogger<RemoteTranscriptionHealthService> logger, IHttpClientFactory clients)
     {
+        _client = clients.CreateClient(nameof(RemoteTranscriptionUploader));
+        _client.Timeout = TimeSpan.FromSeconds(5);
         _config = config;
         _credentials = credentials;
         _database = database;
@@ -62,7 +64,7 @@ public sealed class RemoteTranscriptionHealthService : BackgroundService
         }
     }
 
-    private async Task ProbeAsync(CancellationToken ct)
+    internal async Task ProbeAsync(CancellationToken ct)
     {
         if (!IsConfigured())
         {
@@ -73,15 +75,16 @@ public sealed class RemoteTranscriptionHealthService : BackgroundService
 
         try
         {
-            var healthUrl = BuildHealthUrl(_config.Transcription.OpenAiBaseUrl);
+            var baseUrl = _config.Transcription.OpenAiBaseUrl.TrimEnd('/');
+            var healthUrl = BuildHealthUrl(baseUrl);
             using var request = new HttpRequestMessage(HttpMethod.Get, healthUrl);
             if (!string.IsNullOrWhiteSpace(_config.Transcription.OpenAiApiKey))
                 request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _config.Transcription.OpenAiApiKey);
             using var response = await _client.SendAsync(request, ct);
             response.EnsureSuccessStatusCode();
             var payload = await response.Content.ReadAsStringAsync(ct);
-            var reportedModel = ValidateHealthPayload(payload);
-            await RecordSuccessAsync(reportedModel, ct);
+            var (reportedModel, supportsPacking) = ValidateHealthPayload(payload);
+            await RecordSuccessAsync(reportedModel, supportsPacking, baseUrl, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -95,7 +98,7 @@ public sealed class RemoteTranscriptionHealthService : BackgroundService
         await SendAdministrativeNotificationIfNeededAsync(ct);
     }
 
-    private async Task RecordSuccessAsync(string reportedModel, CancellationToken ct)
+    private async Task RecordSuccessAsync(string reportedModel, bool supportsPacking, string baseUrl, CancellationToken ct)
     {
         RemoteTranscriptionHealthSnapshot previous;
         lock (_gate)
@@ -104,7 +107,12 @@ public sealed class RemoteTranscriptionHealthService : BackgroundService
             _snapshot = new RemoteTranscriptionHealthSnapshot(
                 true, true, false, 0, DateTimeOffset.UtcNow, null,
                 previous.OutageStartedAtUtc.HasValue ? DateTimeOffset.UtcNow : previous.LastRecoveredAtUtc,
-                string.Empty, BuildHealthUrl(_config.Transcription.OpenAiBaseUrl));
+                string.Empty, BuildHealthUrl(baseUrl))
+            {
+                PackedAudioAvailable = supportsPacking,
+                ProbedBaseUrl = baseUrl,
+                ProbedModel = reportedModel
+            };
         }
 
         if (!previous.OutageConfirmed)
@@ -187,7 +195,7 @@ public sealed class RemoteTranscriptionHealthService : BackgroundService
         _outageEmailSent = outage.AdministrativeEmailSent;
     }
 
-    private string ValidateHealthPayload(string payload)
+    private (string Model, bool SupportsPacking) ValidateHealthPayload(string payload)
     {
         using var document = JsonDocument.Parse(payload);
         var root = document.RootElement;
@@ -201,7 +209,7 @@ public sealed class RemoteTranscriptionHealthService : BackgroundService
             !string.IsNullOrWhiteSpace(reportedModel) &&
             !string.Equals(expectedModel, reportedModel, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException($"Remote transcription health response reported model '{reportedModel}', but PizzaWave is configured for '{expectedModel}'.");
-        return reportedModel;
+        return (reportedModel, reportedModel.Length > 0 && RemoteTranscriptionAudio.SupportsPacking(root));
     }
 
     private string ExpectedModel() => string.IsNullOrWhiteSpace(_config.Transcription.OpenAiModel)
@@ -261,4 +269,15 @@ public sealed record RemoteTranscriptionHealthSnapshot(
     DateTimeOffset? OutageStartedAtUtc,
     DateTimeOffset? LastRecoveredAtUtc,
     string LastError,
-    string Endpoint);
+    string Endpoint)
+{
+    public bool PackedAudioAvailable { get; init; }
+    internal string? ProbedBaseUrl { get; init; }
+    internal string? ProbedModel { get; init; }
+
+    public bool CanPack(string baseUrl, string model, DateTimeOffset now) =>
+        Configured && Healthy && !OutageConfirmed && PackedAudioAvailable && LastSuccessAtUtc is { } checkedAt &&
+        now >= checkedAt && now - checkedAt <= TimeSpan.FromSeconds(90) &&
+        string.Equals(ProbedBaseUrl, baseUrl.TrimEnd('/'), StringComparison.Ordinal) &&
+        string.Equals(ProbedModel, model.Trim(), StringComparison.OrdinalIgnoreCase);
+}

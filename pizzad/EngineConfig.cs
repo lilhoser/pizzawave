@@ -431,6 +431,9 @@ public sealed class IngestConfig
 {
     public string CallstreamBind { get; set; } = "127.0.0.1";
     public int CallstreamPort { get; set; } = 9123;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ReceiverDiversityOptions? Diversity { get; set; }
     public int MaxConcurrentClients { get; set; } = 4;
 }
 

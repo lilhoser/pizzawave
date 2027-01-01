@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
-using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
@@ -19,7 +18,7 @@ public sealed class EnginePipeline
     private readonly EmbeddingService _embeddings;
     private readonly CallAudioService _audio;
     private readonly TranscriptPostProcessingService _postProcessing;
-    private readonly RemoteBandwidthEstimatorService _bandwidth;
+    private readonly RemoteTranscriptionUploader _uploads;
     private readonly LiveTrActivityMonitor _liveTrActivity;
     private readonly ILogger<EnginePipeline> _logger;
     private readonly RemoteTranscriptionHealthService? _remoteTranscriptionHealth;
@@ -62,7 +61,7 @@ public sealed class EnginePipeline
         EmbeddingService embeddings,
         CallAudioService audio,
         TranscriptPostProcessingService postProcessing,
-        RemoteBandwidthEstimatorService bandwidth,
+        RemoteTranscriptionUploader uploads,
         LiveTrActivityMonitor liveTrActivity,
         ILogger<EnginePipeline> logger,
         RemoteTranscriptionHealthService? remoteTranscriptionHealth = null)
@@ -77,7 +76,7 @@ public sealed class EnginePipeline
         _embeddings = embeddings;
         _audio = audio;
         _postProcessing = postProcessing;
-        _bandwidth = bandwidth;
+        _uploads = uploads;
         _liveTrActivity = liveTrActivity;
         _logger = logger;
         _remoteTranscriptionHealth = remoteTranscriptionHealth;
@@ -200,7 +199,14 @@ public sealed class EnginePipeline
         await RecoverPendingTranscriptionsAsync(ct);
     }
 
-    public async Task<long> IngestRawCallAsync(CallstreamPayload payload, bool imported, CancellationToken ct)
+    public Task<long> IngestRawCallAsync(CallstreamPayload payload, bool imported, CancellationToken ct) =>
+        IngestAsync(payload, imported, null, null, ct);
+
+    public Task<long> IngestReceiverCallAsync(ReceiverDecision decision, ReceiverDiversity receiver, CancellationToken ct) =>
+        IngestAsync(decision.Packet, false, decision.Primary, receiver, ct);
+
+    private async Task<long> IngestAsync(CallstreamPayload payload, bool imported, CallstreamMetadata? primary,
+        ReceiverDiversity? receiver, CancellationToken ct)
     {
         if (!imported)
             _liveTrActivity.MarkLiveCall(DateTime.UtcNow);
@@ -210,14 +216,28 @@ public sealed class EnginePipeline
             strictContinuationCallId = await _database.FindStrictContinuationCallAsync(payload.Metadata, 3000, ct);
         var admission = CaptureAdmissionPolicy.Decide(payload.Metadata, strictContinuationCallId);
         var call = BuildPendingCall(payload, imported, admission);
-        var callId = await _database.UpsertCallAsync(call, ct);
-
-        var audioPath = admission.PersistAudio
-            ? await PersistAudioAsync(payload, call, callId, ct)
-            : string.Empty;
+        long callId;
+        string audioPath = string.Empty;
+        if (primary != null)
+        {
+            // The primary owns idempotency. Everything describing the waveform comes
+            // from the chosen receiver, including its own call number and sample map.
+            call = call with { UniqueKey = CallKey(primary) };
+            var saved = await _database.StoreReceiverCallAsync(call, payload.Metadata, admission.PersistAudio,
+                async id => audioPath = await PersistAudioAsync(payload, call, id, ct), ct);
+            receiver!.Delivered(!ReferenceEquals(primary, payload.Metadata), !saved.Added);
+            if (!saved.Added) return saved.Id;
+            callId = saved.Id;
+        }
+        else
+        {
+            callId = await _database.UpsertCallAsync(call, ct);
+            if (admission.PersistAudio)
+                audioPath = await PersistAudioAsync(payload, call, callId, ct);
+            await _database.UpsertCallAsync(call with { Id = callId, AudioPath = audioPath }, ct);
+            await _database.ReplaceCallTransmissionsAsync(callId, payload.Metadata, ct, admission.PersistAudio);
+        }
         call = call with { Id = callId, AudioPath = audioPath };
-        await _database.UpsertCallAsync(call, ct);
-        await _database.ReplaceCallTransmissionsAsync(callId, payload.Metadata, ct, admission.PersistAudio);
 
         await _events.PublishAsync("call_ingested", new
         {
@@ -397,6 +417,8 @@ public sealed class EnginePipeline
 
     private async Task ProcessTranscriptionItemAsync(TranscriptionQueueItem item, bool backlog, ITranscriber? liveTranscriber, BacklogTranscriberSet? backlogTranscribers, ITranscriber? genericBacklogTranscriber, CancellationToken ct)
     {
+        var transcriptionComplete = false;
+        var transcriptionSaved = false;
         try
         {
             if (_provider == "remote-faster-whisper" && _remoteTranscriptionHealth != null)
@@ -408,6 +430,7 @@ public sealed class EnginePipeline
                 : backlog
                     ? await TranscribeBacklogAsync(item, backlogTranscribers, ct)
                     : await TranscribeAsync(item, liveTranscriber, ct);
+            transcriptionComplete = true;
             stopwatch.Stop();
             var call = await _database.GetCallAsync(item.CallId, ct);
             if (call == null)
@@ -430,7 +453,7 @@ public sealed class EnginePipeline
                 RawMetadataJson = MergeTranscriptionMetadata(call.RawMetadataJson, result.Metadata)
             };
             await UpdateCallTranscriptionWithRetryAsync(item.CallId, result.Text, quality.Status, quality.Reason, alert.IsMatch, updatedCall.RawMetadataJson, ct);
-            await RecordRemoteBandwidthUsageAsync(updatedCall, ct);
+            transcriptionSaved = true;
             await _postProcessing.ProcessAsync(updatedCall, ct);
             RecordTranscriptionPerformance(startedAt, stopwatch.Elapsed, audioSeconds, backlog);
 
@@ -460,12 +483,20 @@ public sealed class EnginePipeline
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            _logger.LogInformation("Transcription canceled during shutdown for call {CallId}; it will remain pending for recovery", item.CallId);
+            _logger.LogInformation("Shutdown interrupted processing for call {CallId}. Transcript saved: {Saved}", item.CallId, transcriptionSaved);
+        }
+        catch (Exception ex) when (transcriptionSaved)
+        {
+            // The transcription is durable. A downstream error must not erase it,
+            // report an outage on the recognizer or upload the same call again.
+            _logger.LogError(ex, "Processing failed after transcription was saved for call {CallId}", item.CallId);
         }
         catch (Exception ex)
         {
-            if (_provider == "remote-faster-whisper" && IsTransientRemoteFailure(ex))
+            if (!transcriptionComplete && _provider == "remote-faster-whisper" && IsTransientRemoteFailure(ex))
             {
+                if (ct.IsCancellationRequested)
+                    return;
                 _remoteTranscriptionHealth?.ReportRequestFailure(ex);
                 _logger.LogWarning(ex, "Remote transcription is temporarily unavailable for call {CallId}; leaving it pending and requeueing it", item.CallId);
                 EnqueueTranscription(item);
@@ -477,8 +508,6 @@ public sealed class EnginePipeline
             var call = await _database.GetCallAsync(item.CallId, ct);
             var metadata = MergeTranscriptionMetadata(call?.RawMetadataJson ?? "{}", CreateTranscriptionFailureMetadata(ex));
             await UpdateCallTranscriptionWithRetryAsync(item.CallId, string.Empty, "failed", "transcription_error", false, metadata, ct);
-            if (call != null)
-                await RecordRemoteBandwidthUsageAsync(call with { Transcription = string.Empty, TranscriptionStatus = "failed", QualityReason = "transcription_error", IsAlertMatch = false, RawMetadataJson = metadata }, ct);
         }
     }
 
@@ -498,18 +527,6 @@ public sealed class EnginePipeline
                 _logger.LogWarning(ex, "SQLite was locked while updating transcription for call {CallId}; retrying attempt {Attempt}/{MaxAttempts} after {DelayMs}ms", callId, attempt, maxAttempts, delay.TotalMilliseconds);
                 await Task.Delay(delay, ct);
             }
-        }
-    }
-
-    private async Task RecordRemoteBandwidthUsageAsync(EngineCall call, CancellationToken ct)
-    {
-        try
-        {
-            await _bandwidth.RecordTranscriptionAsync(call, ct);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning(ex, "Failed to record remote bandwidth usage for call {CallId}", call.Id);
         }
     }
 
@@ -580,7 +597,7 @@ public sealed class EnginePipeline
         if (_provider is "lmstudio" or "openai" or "remote-faster-whisper")
         {
             using (wav)
-                return await TranscribeOpenAiCompatibleAsync(wav, ct);
+                return await TranscribeOpenAiCompatibleAsync(item.CallId, wav, ct);
         }
 
         wav.Dispose();
@@ -627,26 +644,14 @@ public sealed class EnginePipeline
         return new MemoryStream(bytes);
     }
 
-    private async Task<TranscriptionResult> TranscribeOpenAiCompatibleAsync(MemoryStream wav, CancellationToken ct)
+    private async Task<TranscriptionResult> TranscribeOpenAiCompatibleAsync(long callId, MemoryStream wav, CancellationToken ct)
     {
         var baseUrl = (_config.Transcription.OpenAiBaseUrl ?? string.Empty).TrimEnd('/');
         if (string.IsNullOrWhiteSpace(baseUrl))
             return TranscriptionResult.Empty(CreateTranscriptionMetadata());
 
-        using var client = new HttpClient
-        {
-            Timeout = _provider == "remote-faster-whisper" ? TimeSpan.FromMinutes(2) : TimeSpan.FromMinutes(10)
-        };
-        if (!string.IsNullOrWhiteSpace(_config.Transcription.OpenAiApiKey))
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _config.Transcription.OpenAiApiKey);
-
-        using var content = new MultipartFormDataContent();
-        var audio = new ByteArrayContent(wav.ToArray());
-        audio.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
-        content.Add(audio, "file", "call.wav");
-        content.Add(new StringContent(string.IsNullOrWhiteSpace(_config.Transcription.OpenAiModel) ? "whisper-1" : _config.Transcription.OpenAiModel), "model");
-
-        using var response = await client.PostAsync($"{baseUrl}/audio/transcriptions", content, ct);
+        var timeout = _provider == "remote-faster-whisper" ? TimeSpan.FromMinutes(2) : TimeSpan.FromMinutes(10);
+        using var response = await _uploads.PostAsync(callId, _provider, baseUrl, wav.ToArray(), "call.wav", timeout, ct);
         response.EnsureSuccessStatusCode();
         var json = await response.Content.ReadAsStringAsync(ct);
         using var doc = JsonDocument.Parse(json);
@@ -671,16 +676,18 @@ public sealed class EnginePipeline
         return true;
     }
 
-    private static bool IsTransientRemoteFailure(Exception exception)
+    internal static bool IsTransientRemoteFailure(Exception exception)
     {
-        var root = exception.GetBaseException();
-        if (root is TimeoutException or TaskCanceledException)
-            return true;
-        if (root is not HttpRequestException http)
-            return false;
-        return !http.StatusCode.HasValue
-            || http.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests
-            || (int)http.StatusCode.Value >= 500;
+        // The HTTP failure often wraps an IO or socket exception. A returned HTTP
+        // status takes precedence over transport details further down the chain.
+        var transportFailure = false;
+        for (Exception? cause = exception; cause != null; cause = cause.InnerException)
+        {
+            if (cause is HttpRequestException { StatusCode: { } status })
+                return status is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests || (int)status >= 500;
+            transportFailure |= cause is HttpRequestException or TimeoutException or TaskCanceledException;
+        }
+        return transportFailure;
     }
 
     private TranscriptionMetadata CreateTranscriptionMetadata(JsonElement? response = null)
@@ -798,6 +805,9 @@ public sealed class EnginePipeline
         return Path.GetRelativePath(_config.Storage.AudioRoot, absolutePath).Replace('\\', '/');
     }
 
+    private static string CallKey(CallstreamMetadata m) =>
+        $"{m.SystemShortName}|{m.Talkgroup}|{m.StartTime}|{m.StopTime}|{m.CallId}|{m.Frequency}";
+
     private EngineCall BuildPendingCall(CallstreamPayload payload, bool imported, CaptureAdmissionDecision admission)
     {
         var metadata = payload.Metadata;
@@ -809,7 +819,7 @@ public sealed class EnginePipeline
         var source = metadata.SystemNumber;
         var frequency = metadata.Frequency;
         var resolved = _talkgroups.Resolve(system, talkgroup);
-        var unique = $"{system}|{talkgroup}|{start}|{stop}|{callstreamCallId}|{frequency}";
+        var unique = CallKey(metadata);
         return new EngineCall
         {
             UniqueKey = unique,

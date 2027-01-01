@@ -12,6 +12,7 @@ public sealed class HealthStatusService
     private readonly IngestControlService _ingestControl;
     private readonly LiveTrActivityMonitor _liveTrActivity;
     private readonly EmbeddingService _embeddings;
+    private readonly ReceiverDiversity? _receivers;
     private readonly SemaphoreSlim _cacheLock = new(1, 1);
     private HealthDto? _cached;
     private DateTime _cachedUntilUtc = DateTime.MinValue;
@@ -22,7 +23,8 @@ public sealed class HealthStatusService
         EngineDatabase database,
         IngestControlService ingestControl,
         LiveTrActivityMonitor liveTrActivity,
-        EmbeddingService embeddings)
+        EmbeddingService embeddings,
+        ReceiverDiversity? receivers = null)
     {
         _config = config;
         _pipeline = pipeline;
@@ -30,6 +32,7 @@ public sealed class HealthStatusService
         _ingestControl = ingestControl;
         _liveTrActivity = liveTrActivity;
         _embeddings = embeddings;
+        _receivers = receivers;
     }
 
     public async Task<HealthDto> GetAsync(CancellationToken ct)
@@ -135,7 +138,7 @@ public sealed class HealthStatusService
             aiCompletionHealth,
             embeddingHealth,
             blockedReason,
-            now);
+            now) { ReceiverDiversity = _receivers?.Snapshot() };
     }
 
     private static string? EmbeddingBlockedReason(EmbeddingPipelineHealthDto health)

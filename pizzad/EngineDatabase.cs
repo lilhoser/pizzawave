@@ -50,7 +50,41 @@ public sealed partial class EngineDatabase
     public async Task<long> UpsertCallAsync(EngineCall call, CancellationToken ct)
     {
         await using var connection = OpenConnection();
+        return await UpsertCallCoreAsync(connection, null, call, ct);
+    }
+
+    // A receiver retry must never overwrite a previously selected file or enqueue
+    // transcription twice. An immediate transaction claims the original primary
+    // identity and makes its audio reference and span ledger visible together.
+    internal async Task<(long Id, bool Added)> StoreReceiverCallAsync(EngineCall call,
+        CallstreamMetadata metadata, bool persistAudio, Func<long, Task<string>> save, CancellationToken ct)
+    {
+        await using var connection = OpenConnection();
+        await using var tx = connection.BeginTransaction(deferred: false);
+        await using var lookup = connection.CreateCommand();
+        lookup.Transaction = tx;
+        lookup.CommandText = "SELECT id FROM calls WHERE unique_key=$identity;";
+        Add(lookup, "$identity", call.UniqueKey);
+        if (await lookup.ExecuteScalarAsync(ct) is long existing)
+            return (existing, false);
+
+        var id = await UpsertCallCoreAsync(connection, tx, call, ct);
+        if (persistAudio)
+        {
+            var path = await save(id);
+            await UpsertCallCoreAsync(connection, tx, call with { Id = id, AudioPath = path }, ct);
+        }
+        if (metadata.SchemaVersion >= 2)
+            await ReplaceTransmissionsCoreAsync(connection, tx, id, metadata, ct, persistAudio);
+        await tx.CommitAsync(ct);
+        return (id, true);
+    }
+
+    private static async Task<long> UpsertCallCoreAsync(SqliteConnection connection,
+        SqliteTransaction? transaction, EngineCall call, CancellationToken ct)
+    {
         await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = """
             INSERT INTO calls (
                 unique_key, start_time, stop_time, source, system_short_name, callstream_call_id,
@@ -115,9 +149,16 @@ public sealed partial class EngineDatabase
 
         await using var connection = OpenConnection();
         await using var transaction = await connection.BeginTransactionAsync(ct);
+        await ReplaceTransmissionsCoreAsync(connection, (SqliteTransaction)transaction, callId, metadata, ct, audioPersisted);
+        await transaction.CommitAsync(ct);
+    }
+
+    private static async Task ReplaceTransmissionsCoreAsync(SqliteConnection connection, SqliteTransaction transaction,
+        long callId, CallstreamMetadata metadata, CancellationToken ct, bool audioPersisted)
+    {
         await using (var delete = connection.CreateCommand())
         {
-            delete.Transaction = (SqliteTransaction)transaction;
+            delete.Transaction = transaction;
             delete.CommandText = "DELETE FROM call_transmissions WHERE call_id=$call_id;";
             Add(delete, "$call_id", callId);
             await delete.ExecuteNonQueryAsync(ct);
@@ -127,7 +168,7 @@ public sealed partial class EngineDatabase
         {
             var row = metadata.Transmissions[sequence];
             await using var insert = connection.CreateCommand();
-            insert.Transaction = (SqliteTransaction)transaction;
+            insert.Transaction = transaction;
             insert.CommandText = """
                 INSERT INTO call_transmissions (
                     call_id, sequence, source_id, source_id_provenance, talkgroup,
@@ -156,8 +197,6 @@ public sealed partial class EngineDatabase
             Add(insert, "$created_at_utc", DateTime.UtcNow.ToString("O"));
             await insert.ExecuteNonQueryAsync(ct);
         }
-
-        await transaction.CommitAsync(ct);
     }
 
     public async Task<IReadOnlyList<CallTransmissionRecord>> GetCallTransmissionsAsync(long callId, CancellationToken ct)
@@ -3185,7 +3224,7 @@ public sealed partial class EngineDatabase
                 COALESCE(SUM(request_bytes), 0) AS request_bytes,
                 COALESCE(SUM(response_bytes), 0) AS response_bytes,
                 COALESCE(SUM(total_bytes), 0) AS total_bytes,
-                COALESCE(SUM(CASE WHEN total_bytes > 0 THEN 1 ELSE 0 END), 0) AS requests,
+                COUNT(*) AS requests,
                 COALESCE(SUM(CASE WHEN missing_audio != 0 THEN 1 ELSE 0 END), 0) AS missing_audio
             FROM remote_bandwidth_usage
             WHERE ($start IS NULL OR timestamp_utc >= $start)
